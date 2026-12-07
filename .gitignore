@@ -1,0 +1,12 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+.coverage
+
+# Pipeline outputs (models/ is intentionally NOT ignored: the artifact is committed)
+runs/
+outputs/

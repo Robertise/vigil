@@ -7,7 +7,7 @@ SHELL := /bin/sh
 # uv on PATH if present, else where the official installer puts it.
 UV ?= $(shell command -v uv 2>/dev/null || echo "$(HOME)/.local/bin/uv")
 
-.PHONY: help setup lock check-data test lint clean
+.PHONY: help setup lock check-data train test lint clean
 
 help: ## List available targets
 	@echo "Usage: make <target>"
@@ -36,6 +36,9 @@ check-data: ## Verify data/raw/*.csv against data/raw/SHA256SUMS
 	else \
 		shasum -a 256 -c SHA256SUMS; \
 	fi
+
+train: ## Retrain + evaluate; writes models/ and reports/ (NOT needed to run the pipeline: the model is committed)
+	"$(UV)" run python -m vigil.train
 
 test: ## Run the test suite
 	"$(UV)" run pytest -q

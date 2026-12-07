@@ -1,8 +1,8 @@
 {
-  "model_version": "1.0.0",
+  "model_version": "1.1.0",
   "selected_model": "lr",
-  "shipped": "dev",
-  "threshold": 0.2955182044853012,
+  "shipped": "final",
+  "threshold": 0.2527319469636294,
   "threshold_rule": "lowest score with OOF FPR <= 1%, median of 3 seeds",
   "feature_columns": [
     "handshake_ms",
@@ -57,15 +57,10 @@
     "n_unknown_permissions",
     "perm_location_any",
     "perm_sensitive_count",
-    "ua_major",
-    "ua_minor",
-    "ua_patch",
-    "ua_version_num",
     "connection_type",
     "os_family",
     "app_build_channel",
-    "ua_format",
-    "ua_major_cat"
+    "ua_format"
   ],
   "numeric_features": [
     "handshake_ms",
@@ -119,61 +114,71 @@
     "perm_wifi_state",
     "n_unknown_permissions",
     "perm_location_any",
-    "perm_sensitive_count",
-    "ua_major",
-    "ua_minor",
-    "ua_patch",
-    "ua_version_num"
+    "perm_sensitive_count"
   ],
   "categorical_features": [
     "connection_type",
     "os_family",
     "app_build_channel",
-    "ua_format",
-    "ua_major_cat"
+    "ua_format"
   ],
   "versions": {
-    "python": "3.11.15",
+    "python": "3.11.18",
     "sklearn": "1.9.1",
     "numpy": "2.4.6",
     "pandas": "3.1.2",
     "joblib": "1.6.0"
   },
   "train_data_sha256": "2cb1b464d706010b75d61e134142b4140bd9797a2f221c13231a9257a070d853",
-  "git_commit": "bd68a447ae2760e408efb50c58a8439e94bb18b0",
-  "created_at": "2026-12-07T07:04:42+00:00",
+  "git_commit": "b60dde94c630121a9df7334f1199cae3a76af4e1",
+  "created_at": "2026-12-07T11:42:04+00:00",
   "metrics_summary": {
     "cv_15_folds": {
       "pr_auc": {
-        "mean": 0.765204,
-        "std": 0.284265
+        "mean": 0.78328,
+        "std": 0.284064
       },
       "roc_auc": {
-        "mean": 0.966864,
-        "std": 0.045456
+        "mean": 0.967675,
+        "std": 0.045617
       },
       "brier": {
-        "mean": 0.010765,
-        "std": 0.004635
+        "mean": 0.009022,
+        "std": 0.003893
       },
       "recall_at_fpr": {
-        "mean": 0.726654,
-        "std": 0.257089
+        "mean": 0.763332,
+        "std": 0.239518
       },
       "precision_at_fpr": {
-        "mean": 0.665653,
-        "std": 0.287364
+        "mean": 0.675611,
+        "std": 0.280078
       }
     },
     "lockbox": {
-      "pr_auc": 0.91641,
-      "roc_auc": 0.984232,
-      "brier": 0.013171,
-      "recall": 0.819767,
-      "precision": 0.921569,
-      "fpr": 0.004032,
-      "n_flagged": 153
+      "pr_auc": 0.932931,
+      "roc_auc": 0.988946,
+      "brier": 0.011678,
+      "recall": 0.854651,
+      "precision": 0.896341,
+      "fpr": 0.005712,
+      "n_flagged": 164
     }
   },
-  "artifact_sha256": "2df521ea28e86fd1f818254c975e72c030cde88cf70c09bb48c6d61a8f07439f"
+  "amendments": [
+    {
+      "id": "A1",
+      "date": "2026-12-07",
+      "rule": "A feature is excluded from the model if, in the training data, it is constant within every account while varying across accounts. Such a feature can only identify accounts, and evaluation is grouped by account.",
+      "excluded": [
+        "ua_major",
+        "ua_minor",
+        "ua_patch",
+        "ua_version_num",
+        "ua_major_cat"
+      ],
+      "reason": "Every account reports exactly one app version, so the UA version features identify accounts: the model learned 'v4/v6 = suspicious' from ~5 heavy accounts and would transfer that to unrelated stream accounts on the same versions."
+    }
+  ],
+  "artifact_sha256": "66987adeb49e51b66bb57c3beac6b4034ed8a717bc0cb934cac41f3529901265"
 }

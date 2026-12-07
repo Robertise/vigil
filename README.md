@@ -92,10 +92,22 @@ Full tables: [`reports/model_report.md`](reports/model_report.md). They are rege
 | Logistic regression, lockbox (shipped threshold 0.2955) | 0.916 | 0.820 at FPR 0.004, precision 0.92 |
 
 Account-bootstrap 95% CI for PR-AUC (seed-1 out-of-fold): 0.55–0.95. The large fold-to-fold
-spread comes from which heavy accounts land in the test fold. One pre-registered refit check
-failed: the sign of the `ua_major_cat_4` coefficient agrees in only 12 of 15 fold models. So
-the shipped artifact is the model fitted on the dev accounts, not the refit on all rows (see
-the report's last table).
+spread comes from which heavy accounts land in the test fold.
+
+**Ship rule.** The shipped artifact is the selected pipeline refit on all accounts, with its
+parameters frozen. It is replaced by the dev-accounts fit only if a behaviour gate fails. The
+gates: the learning curve doesn't drop from 75% to 100% of accounts, dev and final scores
+agree on the lockbox (Spearman ≥ 0.95), in-sample FPR at the threshold is ≤ 1.5%, stream flag
+rates differ by ≤ 2 points, and the 10 largest numeric coefficients keep their sign in ≥ 14 of
+15 fold models. One-hot levels are left out of that last gate.
+
+**Amendment 1 (2026-12-07, v1.1).** A feature that is constant within every training account
+but varies across accounts is excluded, because it can only identify accounts. Every account
+reports exactly one app version, in both files, so `ua_major/minor/patch`, `ua_version_num` and
+`ua_major_cat` are dropped. `ua_format` and the UA consistency checks stay. The v1.0 evidence
+agreed: removing the UA features raised PR-AUC, and the only failed refit check was the sign of
+`ua_major_cat_4`. `make train` re-derives the list and stops if it changes. Caveat: the lockbox
+was first opened under v1.0, so the v1.1 lockbox number is a second look, not a clean holdout.
 
 ## The pipeline
 

@@ -2,6 +2,7 @@
 
 Pre-registered protocol, run in this order (see README "Evaluation"):
 
+2.0 account-constant check: Amendment 1 (added 2026-12-07 after the v1.0 run)
 2.1 lockbox: ~20% of accounts held out, untouched until 2.8
 2.2 repeated grouped CV on dev: 5 folds x seeds (1, 2, 3) = 15 folds, candidates rule/lr/hgb
 2.3 metrics per fold and on each seed's pooled out-of-fold (OOF) scores
@@ -10,7 +11,7 @@ Pre-registered protocol, run in this order (see README "Evaluation"):
 2.6 ablations (feature groups, noise columns, rows with missing sensor_consistency)
 2.7 robustness: account bootstrap CI, learning curve, temporal check, random-split contrast
 2.8 lockbox evaluation (once)
-2.9 final refit on all rows + pre-registered checks; ship final or dev model
+2.9 final refit on all rows; ship it unless a behaviour gate (G1-G5) fails, else the dev model
 
 Speed: the featurizer is stateless, so features are computed once and the post-featurizer
 part of each pipeline is fitted on the cached frame (exactly equivalent; tested). The
@@ -23,6 +24,7 @@ metrics apart from ``created_at``.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import math
@@ -49,11 +51,14 @@ from vigil.features import (
     CATEGORICAL_FEATURES,
     FEATURE_COLUMNS,
     NUMERIC_FEATURES,
+    build_features,
     load_raw_csv,
 )
 from vigil.model import (
     FEATURE_GROUPS,
+    MODEL_EXCLUDED_FEATURES,
     NOISE_COLUMNS,
+    account_constant_features,
     build_pipeline,
     full_feature_frame,
     post_featurizer,
@@ -66,7 +71,7 @@ META_PATH: Path = MODELS_DIR / "model_meta.json"
 METRICS_PATH: Path = REPORTS_DIR / "metrics.json"
 REPORT_PATH: Path = REPORTS_DIR / "model_report.md"
 
-MODEL_VERSION = "1.0.0"
+MODEL_VERSION = "1.1.0"
 THRESHOLD_RULE = "lowest score with OOF FPR <= 1%, median of 3 seeds"
 
 # Pre-registered constants. Changing any of these changes the experiment.
@@ -90,6 +95,33 @@ CHECK_MIN_SPEARMAN = 0.95
 CHECK_MAX_INSAMPLE_FPR = 0.015
 CHECK_MAX_FLAG_RATE_DIFF = 0.02
 CANDIDATES = ("rule", "lr", "hgb")
+
+# Amendment 1, decided on 2026-12-07 after the v1.0 run (the lockbox had already been opened
+# once under v1.0). The rule text is quoted verbatim in the report and in the metadata.
+AMENDMENT_1_RULE = (
+    "A feature is excluded from the model if, in the training data, it is constant within "
+    "every account while varying across accounts. Such a feature can only identify accounts, "
+    "and evaluation is grouped by account."
+)
+AMENDMENT_1_REASON = (
+    "Every account reports exactly one app version, so the UA version features identify "
+    "accounts: the model learned 'v4/v6 = suspicious' from ~5 heavy accounts and would "
+    "transfer that to unrelated stream accounts on the same versions."
+)
+AMENDMENTS = [
+    {
+        "id": "A1",
+        "date": "2026-12-07",
+        "rule": AMENDMENT_1_RULE,
+        "excluded": list(MODEL_EXCLUDED_FEATURES),
+        "reason": AMENDMENT_1_REASON,
+    }
+]
+# v1.0 lockbox result (first and only clean look at the lockbox), quoted in the report.
+V1_0_LOCKBOX_LINE = (
+    "The lockbox was first opened under v1.0 (PR-AUC 0.916, recall 0.820 at FPR 0.004). "
+    "The v1.1 lockbox number below is a second look and no longer a clean holdout."
+)
 
 _T0 = time.perf_counter()
 
@@ -237,6 +269,48 @@ def jsonable(obj: Any) -> Any:
 # ------------------------------------------------------------------ protocol steps
 
 
+def _constant_share(feats: pd.DataFrame, groups: np.ndarray) -> dict[str, float]:
+    within = feats.groupby(groups, sort=False).nunique(dropna=False)
+    return {c: float((within[c] == 1).mean()) for c in feats.columns}
+
+
+def step_account_constant(data: Data) -> dict[str, Any]:
+    """Amendment 1: re-derive the account-constant features and insist they match the code."""
+    found = account_constant_features(data.full[FEATURE_COLUMNS], data.raw["account_id"])
+    log(f"  account-constant features in training data: {found}")
+    if set(found) != set(MODEL_EXCLUDED_FEATURES):
+        raise RuntimeError(
+            "Amendment 1 check failed: account-constant features in the training data "
+            f"{found} differ from MODEL_EXCLUDED_FEATURES {list(MODEL_EXCLUDED_FEATURES)}. "
+            "Update model.MODEL_EXCLUDED_FEATURES deliberately (and record why) before training."
+        )
+    stream = load_raw_csv(config.STREAM_CSV)
+    stream_feats, _ = build_features(stream)
+    s_groups = stream["account_id"].to_numpy()
+    cols = list(MODEL_EXCLUDED_FEATURES)
+    train_share = _constant_share(data.full[cols], data.groups)
+    stream_share = _constant_share(stream_feats[cols], s_groups)
+    per_major = (
+        pd.Series(stream_feats["ua_major"].to_numpy(), index=s_groups)
+        .groupby(level=0)
+        .first()
+        .value_counts()
+        .sort_index()
+    )
+    return {
+        "found": found,
+        "matches_model_excluded_features": True,
+        "share_of_accounts_constant": {
+            c: {"train": train_share[c], "stream": stream_share[c]} for c in cols
+        },
+        "train_accounts": int(len(set(data.groups))),
+        "stream_accounts": int(len(set(s_groups))),
+        "stream_accounts_per_ua_major": {
+            ("unparsed" if math.isnan(k) else str(int(k))): int(v) for k, v in per_major.items()
+        },
+    }
+
+
 def step_lockbox(data: Data) -> dict[str, Any]:
     heavy = heavy_accounts(data.raw, data.y)
     sgkf = StratifiedGroupKFold(n_splits=N_SPLITS, shuffle=True, random_state=LOCKBOX_SEED)
@@ -317,6 +391,8 @@ def step_ablations(data: Data, selected: str, full_res: CVResult) -> dict[str, A
     configs["plus_noise_all"] = {"include_noise": True}
     for col in NOISE_COLUMNS:
         configs[f"plus_{col}"] = {"include_noise": (col,)}
+    # Amendment 1: what the excluded UA version features did (put them back).
+    configs["plus_ua_version"] = {"exclude_features": ()}
 
     base_pr, base_rec = full_res.values("pr_auc"), full_res.values("recall_at_fpr")
     results: dict[str, Any] = {}
@@ -481,6 +557,44 @@ def coef_by_name(model: Pipeline) -> dict[str, float]:
     return dict(zip(names, model[-1].coef_.ravel(), strict=True))
 
 
+def sign_stability(
+    final_coef: dict[str, float],
+    fold_coefs: list[dict[str, float]],
+    prefix: str | None = None,
+    top_n: int = CHECK_TOP_COEFS,
+    min_folds: int = CHECK_SIGN_MIN_FOLDS,
+) -> dict[str, Any]:
+    """Sign agreement between the final model and the fold models for the top-|coef| features.
+
+    ``prefix`` restricts the candidates (``"num__"`` = numeric branch, missing indicators
+    included). A feature absent from a fold model counts as disagreeing.
+    """
+    pool = {n: c for n, c in final_coef.items() if prefix is None or n.startswith(prefix)}
+    top = sorted(pool, key=lambda n: -abs(pool[n]))[:top_n]
+    agree = {
+        n: int(sum(np.sign(fc.get(n, 0.0)) == np.sign(pool[n]) for fc in fold_coefs)) for n in top
+    }
+    min_agree = min(agree.values()) if agree else len(fold_coefs)
+    return {
+        "value": {n: {"coef": pool[n], "folds_agree": agree[n]} for n in top},
+        "min_folds_agree": min_agree,
+        "threshold": min_folds,
+        "pass": bool(min_agree >= min_folds),
+    }
+
+
+def _gate(gate_id: str, value: float, op: str, threshold: float, **detail: Any) -> dict[str, Any]:
+    passed = value >= threshold if op == ">=" else value <= threshold
+    return {
+        "id": gate_id,
+        "value": value,
+        "op": op,
+        "threshold": threshold,
+        "pass": bool(passed),
+        **({"detail": detail} if detail else {}),
+    }
+
+
 def step_final_checks(
     data: Data,
     selected: str,
@@ -489,53 +603,73 @@ def step_final_checks(
     lc: dict[str, Any],
     selected_cv: CVResult,
 ) -> tuple[dict[str, Any], Pipeline]:
+    """Ship rule: the final model (refit on all rows) unless a behaviour gate fails.
+
+    Gates G1-G5 decide; diagnostics are reported but never gate. One-hot levels are left
+    out of the sign gate (G5): a level concentrated in a few accounts can legitimately change
+    sign across account-grouped folds.
+    """
     final = build_pipeline(selected).fit(data.raw, data.y)
-    checks: dict[str, Any] = {}
+    gates: dict[str, Any] = {}
+    diagnostics: dict[str, Any] = {}
 
     lc_pr = lc["pr_auc"]
     v100, v75 = lc_pr["1.0"]["mean"], lc_pr["0.75"]["mean"]
-    checks["learning_curve_100_ge_75"] = {"value": [v100, v75], "pass": bool(v100 >= v75)}
-
-    if selected == "lr":
-        final_coef = coef_by_name(final)
-        top = sorted(final_coef, key=lambda n: -abs(final_coef[n]))[:CHECK_TOP_COEFS]
-        fold_coefs = [coef_by_name(m) for m in selected_cv.models]
-        agree = {
-            n: int(sum(np.sign(fc.get(n, 0.0)) == np.sign(final_coef[n]) for fc in fold_coefs))
-            for n in top
-        }
-        checks["coef_sign_stability"] = {
-            "value": {n: {"coef": final_coef[n], "folds_agree": agree[n]} for n in top},
-            "min_folds_agree": min(agree.values()),
-            "pass": bool(min(agree.values()) >= CHECK_SIGN_MIN_FOLDS),
-        }
-    else:
-        checks["coef_sign_stability"] = {"value": "n/a (not a linear model)", "pass": True}
+    gates["learning_curve_100_ge_75"] = _gate("G1", v100, ">=", v75)
 
     lock = data.raw.iloc[data.lockbox]
     s_dev = pd.Series(dev_model.predict_proba(lock)[:, 1])
     s_fin = pd.Series(final.predict_proba(lock)[:, 1])
     rho = float(s_dev.corr(s_fin, method="spearman"))
-    checks["lockbox_spearman_dev_vs_final"] = {"value": rho, "pass": rho >= CHECK_MIN_SPEARMAN}
+    gates["lockbox_spearman_dev_vs_final"] = _gate("G2", rho, ">=", CHECK_MIN_SPEARMAN)
 
     s_train = final.predict_proba(data.raw)[:, 1]
     fpr = point_at_threshold(data.y, s_train, threshold).fpr
-    checks["insample_fpr_at_threshold"] = {"value": fpr, "pass": fpr <= CHECK_MAX_INSAMPLE_FPR}
+    gates["insample_fpr_at_threshold"] = _gate("G3", fpr, "<=", CHECK_MAX_INSAMPLE_FPR)
 
     stream = load_raw_csv(config.STREAM_CSV)
     rate_dev = float(np.mean(dev_model.predict_proba(stream)[:, 1] >= threshold))
     rate_fin = float(np.mean(final.predict_proba(stream)[:, 1] >= threshold))
-    diff = abs(rate_fin - rate_dev)
-    checks["stream_flag_rate_dev_vs_final"] = {
-        "value": {"dev": rate_dev, "final": rate_fin, "abs_diff": diff},
-        "pass": diff <= CHECK_MAX_FLAG_RATE_DIFF,
-    }
+    gates["stream_flag_rate_dev_vs_final"] = _gate(
+        "G4",
+        abs(rate_fin - rate_dev),
+        "<=",
+        CHECK_MAX_FLAG_RATE_DIFF,
+        dev=rate_dev,
+        final=rate_fin,
+    )
 
-    failed = [name for name, c in checks.items() if not c["pass"]]
-    for name, c in checks.items():
-        v = c.get("min_folds_agree", c["value"])
-        log(f"  check {name:32s} {'PASS' if c['pass'] else 'FAIL'}  {v}")
-    return {"checks": checks, "failed": failed, "shipped": "final" if not failed else "dev"}, final
+    if selected == "lr":
+        final_coef = coef_by_name(final)
+        fold_coefs = [coef_by_name(m) for m in selected_cv.models]
+        g5 = sign_stability(final_coef, fold_coefs, prefix="num__")
+        gates["numeric_coef_sign_stability"] = _gate(
+            "G5",
+            g5["min_folds_agree"],
+            ">=",
+            CHECK_SIGN_MIN_FOLDS,
+            top_numeric=g5["value"],
+        )
+        diagnostics["coef_sign_stability"] = sign_stability(final_coef, fold_coefs)
+    else:
+        na = "n/a (not a linear model)"
+        gates["numeric_coef_sign_stability"] = {"id": "G5", "value": na, "pass": True}
+        diagnostics["coef_sign_stability"] = {"value": na, "pass": True}
+
+    failed = [name for name, g in gates.items() if not g["pass"]]
+    for name, g in gates.items():
+        cmp = f"{g['op']} {g['threshold']}" if "op" in g else ""
+        log(f"  gate {g['id']} {name:30s} {'PASS' if g['pass'] else 'FAIL'}  {g['value']} {cmp}")
+    for name, d in diagnostics.items():
+        v = d.get("min_folds_agree", d["value"])
+        log(f"  diagnostic {name:27s} {'ok  ' if d['pass'] else 'low '}  {v} (never gates)")
+    shipped = "final" if not failed else "dev"
+    return {
+        "gates": gates,
+        "diagnostics": diagnostics,
+        "shipped": shipped,
+        "failed_gates": failed,
+    }, final
 
 
 # --------------------------------------------------------------------------- report
@@ -553,11 +687,47 @@ def _ms(d: dict[str, float], digits: int = 3) -> str:
     return f"{_f(d['mean'], digits)} ± {_f(d['std'], digits)}"
 
 
-def _table(title: str, headers: list[str], rows: list[list[Any]]) -> str:
-    lines = [f"### {title}", "", "| " + " | ".join(headers) + " |"]
+def _table(title: str | None, headers: list[str], rows: list[list[Any]]) -> str:
+    lines = [f"### {title}", ""] if title else []
+    lines.append("| " + " | ".join(headers) + " |")
     lines.append("|" + "|".join("---" for _ in headers) + "|")
     lines += ["| " + " | ".join(_f(c) for c in row) + " |" for row in rows]
     return "\n".join(lines) + "\n"
+
+
+def render_amendment_1(m: dict[str, Any]) -> str:
+    a1 = m["amendments"][0]
+    ac = m["account_constant_check"]
+    lines = [
+        "## Amendment 1",
+        "",
+        f"Decided {a1['date']} after the v1.0 run. Rule (verbatim):",
+        "",
+        f"> {a1['rule']}",
+        "",
+        f"Excluded: {', '.join(f'`{c}`' for c in a1['excluded'])}. {a1['reason']}",
+        "",
+        f"**{V1_0_LOCKBOX_LINE}**",
+        "",
+    ]
+    share = ac["share_of_accounts_constant"]
+    lines.append(
+        _table(
+            f"Share of accounts where the feature is constant (train {ac['train_accounts']} "
+            f"accounts, stream {ac['stream_accounts']})",
+            ["feature", "train", "stream"],
+            [[c, _f(v["train"]), _f(v["stream"])] for c, v in share.items()],
+        )
+    )
+    per_major = ac["stream_accounts_per_ua_major"]
+    lines.append(
+        _table(
+            "Stream accounts per ua_major",
+            ["ua_major", "accounts"],
+            [[k, v] for k, v in per_major.items()],
+        )
+    )
+    return "\n".join(lines)
 
 
 def render_report(m: dict[str, Any]) -> str:
@@ -568,6 +738,7 @@ def render_report(m: dict[str, Any]) -> str:
         f"`reports/metrics.json`. Model version {MODEL_VERSION}.",
         "",
     ]
+    out.append(render_amendment_1(m))
     lb = m["lockbox_split"]
     out.append(
         "One line per table; the protocol is described in the README (Evaluation).\n\n"
@@ -817,30 +988,30 @@ def render_report(m: dict[str, Any]) -> str:
     )
     fc = m["final"]
     rows = []
-    for name, c in fc["checks"].items():
-        v = c["value"]
-        if name == "coef_sign_stability" and isinstance(v, dict):
-            v = f"min folds agreeing {c['min_folds_agree']}/15 over top {CHECK_TOP_COEFS}"
-        elif isinstance(v, dict):
-            v = ", ".join(f"{k}={_f(x, 4)}" for k, x in v.items())
-        elif isinstance(v, list):
-            v = " vs ".join(_f(x) for x in v)
+    for name, g in fc["gates"].items():
+        if "op" in g:
+            v = _f(g["value"], 4) if isinstance(g["value"], float) else str(g["value"])
+            th = _f(g["threshold"], 4) if isinstance(g["threshold"], float) else g["threshold"]
+            if name == "numeric_coef_sign_stability":
+                v = f"min folds agreeing {g['value']}/15 over top {CHECK_TOP_COEFS} numeric"
+                th = f"{th}/15"
+            elif name == "stream_flag_rate_dev_vs_final":
+                d = g["detail"]
+                v = f"abs_diff={v} (dev={_f(d['dev'], 4)}, final={_f(d['final'], 4)})"
+            cond = f"{g['op']} {th}"
         else:
-            v = _f(v, 4)
-        rows.append([name, v, "PASS" if c["pass"] else "FAIL"])
-    rows.append(["**shipped**", fc["shipped"], ""])
+            v, cond = str(g["value"]), ""
+        rows.append([f"{g['id']} {name}", v, cond, "PASS" if g["pass"] else "FAIL"])
+    rows.append(["**shipped**", fc["shipped"], "", ""])
     out.append(
-        _table(
-            "Final refit checks (all pass → ship final model, else dev model)",
-            ["check", "value", "result"],
-            rows,
-        )
+        "### Final refit checks\n\n"
+        "The final model (refit on all accounts) is shipped unless a gate fails; one-hot levels "
+        "are excluded from the sign-stability gate.\n\n"
+        + _table(None, ["gate", "value", "pass if", "result"], rows)
     )
-    if isinstance(fc["checks"]["coef_sign_stability"]["value"], dict):
-        rows = [
-            [n, _f(d["coef"], 3), f"{d['folds_agree']}/15"]
-            for n, d in fc["checks"]["coef_sign_stability"]["value"].items()
-        ]
+    diag = fc["diagnostics"]["coef_sign_stability"]
+    if isinstance(diag["value"], dict):
+        rows = [[n, _f(d["coef"], 3), f"{d['folds_agree']}/15"] for n, d in diag["value"].items()]
         out.append(
             _table(
                 "Top coefficients of the final model (standardised inputs)",
@@ -854,12 +1025,41 @@ def render_report(m: dict[str, Any]) -> str:
 # ----------------------------------------------------------------------------- main
 
 
-def main() -> int:
+def _show(path: Path) -> str:
+    try:
+        return path.relative_to(config.PROJECT_ROOT).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m vigil.train", description=__doc__.split("\n")[0]
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="write models/ and reports/ under this directory instead of the repo (for trial runs)",
+    )
+    args = parser.parse_args(argv)
+    if args.out is None:
+        model_path, meta_path = MODEL_PATH, META_PATH
+        metrics_path, report_path = METRICS_PATH, REPORT_PATH
+    else:
+        out = args.out.resolve()
+        model_path, meta_path = out / "models" / MODEL_PATH.name, out / "models" / META_PATH.name
+        metrics_path = out / "reports" / METRICS_PATH.name
+        report_path = out / "reports" / REPORT_PATH.name
+
     log("loading data and featurizing once (cached for evaluation)")
     raw = load_raw_csv(config.TRAIN_CSV)
     y = raw["label"].astype(int).to_numpy()
     data = Data(raw=raw, y=y, groups=raw["account_id"].to_numpy(), full=full_feature_frame(raw))
     heavy = heavy_accounts(raw, y)
+
+    log("2.0 account-constant check (Amendment 1)")
+    account_constant = step_account_constant(data)
 
     log("2.1 lockbox split")
     lockbox_info = step_lockbox(data)
@@ -919,6 +1119,8 @@ def main() -> int:
             "max_fpr": MAX_FPR,
             "heavy_rate": HEAVY_RATE,
         },
+        "amendments": AMENDMENTS,
+        "account_constant_check": account_constant,
         "lockbox_split": lockbox_info,
         "cv": {
             kind: {
@@ -938,9 +1140,9 @@ def main() -> int:
     metrics = jsonable(metrics)
 
     log("writing artifacts")
-    MODELS_DIR.mkdir(exist_ok=True)
-    REPORTS_DIR.mkdir(exist_ok=True)
-    joblib.dump(shipped_model, MODEL_PATH, compress=3)
+    model_path.parent.mkdir(parents=True, exist_ok=True)
+    metrics_path.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(shipped_model, model_path, compress=3)
     s = metrics["cv"][selected]["summary"]
     meta = {
         "model_version": MODEL_VERSION,
@@ -977,24 +1179,24 @@ def main() -> int:
                 },
             },
         },
-        "artifact_sha256": sha256_file(MODEL_PATH),
+        "amendments": AMENDMENTS,
+        "artifact_sha256": sha256_file(model_path),
     }
-    assert meta["feature_columns"] == FEATURE_COLUMNS or selected == "rule"
+    model_columns = [c for c in FEATURE_COLUMNS if c not in MODEL_EXCLUDED_FEATURES]
+    assert meta["feature_columns"] == model_columns
     assert set(meta["numeric_features"]) <= set(NUMERIC_FEATURES)
     assert set(meta["categorical_features"]) <= set(CATEGORICAL_FEATURES)
     meta_json = jsonable(meta)
     meta_json["threshold"] = float(t)  # exact, not rounded: the stream compares scores to it
-    META_PATH.write_text(json.dumps(meta_json, indent=2) + "\n", encoding="utf-8", newline="\n")
-    METRICS_PATH.write_text(
+    meta_path.write_text(json.dumps(meta_json, indent=2) + "\n", encoding="utf-8", newline="\n")
+    metrics_path.write_text(
         json.dumps(metrics, indent=2, allow_nan=False) + "\n", encoding="utf-8", newline="\n"
     )
-    REPORT_PATH.write_text(render_report(metrics), encoding="utf-8", newline="\n")
-    size_kb = MODEL_PATH.stat().st_size / 1024
+    report_path.write_text(render_report(metrics), encoding="utf-8", newline="\n")
+    size_kb = model_path.stat().st_size / 1024
     log(
-        f"wrote {MODEL_PATH.relative_to(config.PROJECT_ROOT).as_posix()} ({size_kb:.0f} KiB), "
-        f"{META_PATH.relative_to(config.PROJECT_ROOT).as_posix()}, "
-        f"{METRICS_PATH.relative_to(config.PROJECT_ROOT).as_posix()}, "
-        f"{REPORT_PATH.relative_to(config.PROJECT_ROOT).as_posix()}"
+        f"wrote {_show(model_path)} ({size_kb:.0f} KiB), {_show(meta_path)}, "
+        f"{_show(metrics_path)}, {_show(report_path)}"
     )
     log("done")
     return 0

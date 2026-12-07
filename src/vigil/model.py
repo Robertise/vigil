@@ -57,6 +57,33 @@ SKEWED_LOG: tuple[str, ...] = LOG_FEATURES
 
 MODEL_KINDS: tuple[str, ...] = ("rule", "lr", "hgb")
 
+# Amendment 1 (2026-12-07, see reports/model_report.md): a feature that is constant within
+# every training account while varying across accounts can only identify accounts, and
+# evaluation is grouped by account, so it is not a model input. In both files every account
+# reports exactly one app version, so the UA version features qualify. The UA is still
+# parsed (ua_format stays an input; the consistency issues are still raised).
+# train.py re-derives this list from the data and fails if it no longer matches.
+MODEL_EXCLUDED_FEATURES: tuple[str, ...] = (
+    "ua_major",
+    "ua_minor",
+    "ua_patch",
+    "ua_version_num",
+    "ua_major_cat",
+)
+
+
+def account_constant_features(features: pd.DataFrame, groups: pd.Series) -> list[str]:
+    """Features constant within every group (account) but varying across groups.
+
+    NaN counts as a value (``dropna=False``), so "always missing in this account" is constant
+    too. A feature constant overall (e.g. always 0) is not selected: it identifies nothing.
+    """
+    keys = np.asarray(groups)
+    within = features.groupby(keys, sort=False).nunique(dropna=False)
+    constant_within = (within == 1).all()
+    varies = features.nunique(dropna=False) > 1
+    return [c for c in features.columns if constant_within[c] and varies[c]]
+
 
 class RawFeaturizer(BaseEstimator, TransformerMixin):
     """Raw sessions DataFrame -> feature frame via ``features.build_features``.
@@ -68,15 +95,19 @@ class RawFeaturizer(BaseEstimator, TransformerMixin):
     include_noise : append any of ``noise_a/b/c`` (numeric, coerced). True means all three;
         a tuple of names selects a subset. Used only for the noise ablation.
     exclude_groups : names from ``FEATURE_GROUPS`` whose features are dropped (ablations).
+    exclude_features : individual features dropped after ``exclude_groups`` (before noise).
+        Defaults to ``MODEL_EXCLUDED_FEATURES`` (Amendment 1); ``()`` keeps them (ablation).
     """
 
     def __init__(
         self,
         include_noise: bool | tuple[str, ...] = False,
         exclude_groups: tuple[str, ...] = (),
+        exclude_features: tuple[str, ...] = MODEL_EXCLUDED_FEATURES,
     ) -> None:
         self.include_noise = include_noise
         self.exclude_groups = exclude_groups
+        self.exclude_features = exclude_features
 
     # -- column bookkeeping (pure functions of the parameters) ------------------------
 
@@ -91,7 +122,14 @@ class RawFeaturizer(BaseEstimator, TransformerMixin):
         unknown = set(self.exclude_groups) - set(FEATURE_GROUPS)
         if unknown:
             raise ValueError(f"unknown feature groups: {sorted(unknown)}")
-        return {c for g in self.exclude_groups for c in FEATURE_GROUPS[g]}
+        dropped = {c for g in self.exclude_groups for c in FEATURE_GROUPS[g]}
+        # getattr: a v1.0 artifact was pickled before this parameter existed and excluded
+        # nothing, so () reproduces its behaviour exactly.
+        features = tuple(getattr(self, "exclude_features", ()))
+        unknown_features = set(features) - set(FEATURE_COLUMNS)
+        if unknown_features:
+            raise ValueError(f"unknown features: {sorted(unknown_features)}")
+        return dropped | set(features)
 
     def numeric_columns(self) -> list[str]:
         dropped = self._dropped()
@@ -171,9 +209,14 @@ def build_pipeline(
     kind: str,
     include_noise: bool | tuple[str, ...] = False,
     exclude_groups: tuple[str, ...] = (),
+    exclude_features: tuple[str, ...] = MODEL_EXCLUDED_FEATURES,
 ) -> Pipeline:
     """Unfitted pipeline ``featurize -> [prep ->] clf`` for kind in ``MODEL_KINDS``."""
-    featurizer = RawFeaturizer(include_noise=include_noise, exclude_groups=tuple(exclude_groups))
+    featurizer = RawFeaturizer(
+        include_noise=include_noise,
+        exclude_groups=tuple(exclude_groups),
+        exclude_features=tuple(exclude_features),
+    )
     numeric = featurizer.numeric_columns()
     categorical = featurizer.categorical_columns()
 

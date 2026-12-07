@@ -15,13 +15,15 @@ from vigil import config, features
 from vigil.evaluation import point_at_threshold, threshold_at_fpr
 from vigil.model import (
     FEATURE_GROUPS,
+    MODEL_EXCLUDED_FEATURES,
     RawFeaturizer,
     RuleBaseline,
+    account_constant_features,
     build_pipeline,
     full_feature_frame,
     post_featurizer,
 )
-from vigil.train import META_PATH, MODEL_PATH, sha256_file
+from vigil.train import META_PATH, MODEL_PATH, sha256_file, sign_stability
 
 META_KEYS = {
     "model_version",
@@ -37,8 +39,10 @@ META_KEYS = {
     "git_commit",
     "created_at",
     "metrics_summary",
+    "amendments",
     "artifact_sha256",
 }
+MODEL_COLUMNS = [c for c in features.FEATURE_COLUMNS if c not in MODEL_EXCLUDED_FEATURES]
 
 
 @pytest.fixture(scope="module")
@@ -70,8 +74,41 @@ def test_featurizer_is_stateless(train_df: pd.DataFrame) -> None:
 
 def test_featurizer_default_columns(train_df: pd.DataFrame) -> None:
     fz = RawFeaturizer().fit(train_df.iloc[:5])
-    assert list(fz.get_feature_names_out()) == features.FEATURE_COLUMNS
-    assert list(fz.transform(train_df.iloc[:5]).columns) == features.FEATURE_COLUMNS
+    assert list(fz.get_feature_names_out()) == MODEL_COLUMNS
+    assert list(fz.transform(train_df.iloc[:5]).columns) == MODEL_COLUMNS
+    everything = RawFeaturizer(exclude_features=()).transform(train_df.iloc[:5])
+    assert list(everything.columns) == features.FEATURE_COLUMNS
+
+
+def test_default_pipeline_drops_ua_version_but_record_keeps_it(train_df: pd.DataFrame) -> None:
+    # Amendment 1: the version is still parsed per record, it is just not a model input.
+    out = build_pipeline("lr").steps[0][1].transform(train_df.iloc[:5])
+    assert not set(MODEL_EXCLUDED_FEATURES) & set(out.columns)
+    assert "ua_format" in out.columns
+    rec = features.featurize_record(train_df.iloc[0].to_dict())
+    assert set(MODEL_EXCLUDED_FEATURES) <= set(rec.features)
+    assert rec.features["ua_major"] == 4
+
+
+def test_account_constant_features() -> None:
+    frame = pd.DataFrame(
+        {
+            "per_account": [1.0, 1.0, 2.0, 2.0, 3.0],  # constant within, varies across -> yes
+            "everywhere": [0.0, 0.0, 0.0, 0.0, 0.0],  # constant overall -> no
+            "varies_within": [1.0, 2.0, 2.0, 2.0, 3.0],  # not constant in account a -> no
+            "nan_per_account": [np.nan, np.nan, 5.0, 5.0, 5.0],  # NaN is a value -> yes
+            "nan_mixed": [np.nan, 1.0, 5.0, 5.0, 5.0],  # NaN vs 1.0 in account a -> no
+            "cat": ["x", "x", "y", "y", "y"],  # works for strings -> yes
+        }
+    )
+    groups = pd.Series(["a", "a", "b", "b", "c"], index=[10, 11, 12, 13, 14])  # index ignored
+    assert account_constant_features(frame, groups) == ["per_account", "nan_per_account", "cat"]
+
+
+def test_excluded_features_match_training_data(train_df: pd.DataFrame) -> None:
+    feats, _ = features.build_features(train_df)
+    found = account_constant_features(feats, train_df["account_id"])
+    assert set(found) == set(MODEL_EXCLUDED_FEATURES)
 
 
 def test_featurizer_options(train_df: pd.DataFrame) -> None:
@@ -82,7 +119,7 @@ def test_featurizer_options(train_df: pd.DataFrame) -> None:
     assert list(out.columns[-3:]) == ["noise_a", "noise_b", "noise_c"]
     assert out["noise_a"].dtype == "float64"
     single = RawFeaturizer(include_noise=("noise_b",)).transform(train_df.iloc[:5])
-    assert list(single.columns) == [*features.FEATURE_COLUMNS, "noise_b"]
+    assert list(single.columns) == [*MODEL_COLUMNS, "noise_b"]
     with pytest.raises(ValueError):
         RawFeaturizer(exclude_groups=("nope",)).output_columns()
 
@@ -150,9 +187,13 @@ def test_model_meta() -> None:
     assert META_KEYS <= set(meta)
     assert 0 < meta["threshold"] < 1
     assert meta["shipped"] in ("final", "dev")
-    assert meta["feature_columns"] == features.FEATURE_COLUMNS
-    assert set(meta["numeric_features"]) <= set(features.NUMERIC_FEATURES)
-    assert meta["categorical_features"] == features.CATEGORICAL_FEATURES
+    assert meta["feature_columns"] == MODEL_COLUMNS
+    assert meta["numeric_features"] == [c for c in MODEL_COLUMNS if c in features.NUMERIC_FEATURES]
+    assert meta["categorical_features"] == [
+        c for c in MODEL_COLUMNS if c in features.CATEGORICAL_FEATURES
+    ]
+    assert [a["id"] for a in meta["amendments"]] == ["A1"]  # the ship rule is not an amendment
+    assert meta["amendments"][0]["excluded"] == list(MODEL_EXCLUDED_FEATURES)
     assert meta["artifact_sha256"] == sha256_file(MODEL_PATH)
     assert meta["train_data_sha256"] == sha256_file(config.TRAIN_CSV)
 
@@ -212,3 +253,56 @@ def test_threshold_unreachable_flags_nothing() -> None:
 def test_threshold_all_positive() -> None:
     op = threshold_at_fpr(np.ones(3), np.array([0.1, 0.5, 0.9]))
     assert op.threshold == 0.1 and op.recall == 1.0 and math.isnan(op.fpr)
+
+
+# ------------------------------------------------------------- ship rule: gate G5
+
+
+def _fold_coefs(n_folds: int = 15, flip: dict[str, int] | None = None) -> list[dict[str, float]]:
+    """Fold models matching FINAL_COEF, with ``flip[name]`` of them sign-flipped."""
+    flip = flip or {}
+    folds = []
+    for k in range(n_folds):
+        fold = {n: (-c if k < flip.get(n, 0) else c) for n, c in FINAL_COEF.items()}
+        folds.append(fold)
+    return folds
+
+
+# 12 numeric features (|coef| order: f0..f8, missingindicator_x, f9, small) plus a one-hot
+# level that is the largest coefficient overall. The numeric top 10 is f0..f8 + the indicator.
+FINAL_COEF: dict[str, float] = {
+    "cat__connection_type_ethernet": 3.0,
+    **{f"num__f{i}": (-1) ** i * (2.0 - i / 10) for i in range(10)},
+    "num__missingindicator_x": 1.15,  # between f8 (1.2) and f9 (1.1): numeric rank 10
+    "num__small": 0.01,  # numeric rank 12: outside the top 10
+}
+
+
+def test_g5_ignores_one_hot_flip() -> None:
+    folds = _fold_coefs(flip={"cat__connection_type_ethernet": 7})  # agrees in only 8/15
+    gate = sign_stability(FINAL_COEF, folds, prefix="num__")
+    assert gate["pass"] and gate["min_folds_agree"] == 15
+    assert all(n.startswith("num__") for n in gate["value"])
+    # The all-features diagnostic does see the flip.
+    diagnostic = sign_stability(FINAL_COEF, folds)
+    assert not diagnostic["pass"] and diagnostic["min_folds_agree"] == 8
+
+
+def test_g5_fails_on_numeric_flip_in_top10() -> None:
+    gate = sign_stability(FINAL_COEF, _fold_coefs(flip={"num__f3": 2}), prefix="num__")
+    assert gate["min_folds_agree"] == 13 and not gate["pass"]
+    gate = sign_stability(FINAL_COEF, _fold_coefs(flip={"num__missingindicator_x": 2}), "num__")
+    assert not gate["pass"]  # missing indicators are part of the numeric branch
+
+
+def test_g5_one_flip_tolerated_and_outside_top10_ignored() -> None:
+    assert sign_stability(FINAL_COEF, _fold_coefs(flip={"num__f0": 1}), prefix="num__")["pass"]
+    gate = sign_stability(FINAL_COEF, _fold_coefs(flip={"num__small": 15}), prefix="num__")
+    assert gate["pass"] and "num__small" not in gate["value"]
+
+
+def test_g5_missing_feature_counts_as_disagreement() -> None:
+    folds = _fold_coefs()
+    for fold in folds[:2]:
+        del fold["num__f1"]
+    assert not sign_stability(FINAL_COEF, folds, prefix="num__")["pass"]

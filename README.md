@@ -111,6 +111,39 @@ was first opened under v1.0, so the v1.1 lockbox number is a second look, not a 
 
 ## The pipeline
 
+### Running the pipeline (draft)
+
+```sh
+make stream          # producer -> local log -> worker over the whole stream file; writes outputs/
+make score-batch     # score the whole file in one call (parity reference); outputs/batch_scores.csv
+make demo-failures   # four failure scenarios in temp dirs, prints PASS/FAIL per scenario
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `VIGIL_MODEL_PATH` | `models/model.joblib` | artifact; `model_meta.json` is read from the same directory |
+| `VIGIL_OUTPUT_DIR` | `outputs` | all runtime files (below) |
+| `VIGIL_TRANSPORT` | `local` | message transport; only `local` for now |
+| `VIGIL_RATE` | `500` | producer messages per second; `0` = unlimited |
+| `VIGIL_BATCH_SIZE` | `64` | max messages per worker micro-batch |
+| `VIGIL_BATCH_WAIT_MS` | `200` | max wait to fill a batch before scoring what is there |
+| `VIGIL_WORKER_DELAY_MS` | `0` | artificial per-message worker delay (slow-consumer demo only) |
+| `VIGIL_CRASH_AFTER` | unset | **test hook**: the worker exits with code 137 after writing the batch containing its N-th message, before acking it |
+
+An invalid value (e.g. `VIGIL_RATE=abc`) stops the command with one error line and exit code 2.
+
+Output files under `VIGIL_OUTPUT_DIR`: `stream/log.jsonl` (the message log),
+`stream/checkpoint.json` (the worker's acked position), `scored_sessions.csv` (one row per
+session), `dead_letter.jsonl` (messages the worker rejected), `producer_dead_letter.jsonl` (rows
+the producer could not publish), `worker_metrics.jsonl` (a metrics line every 2 s and at the
+end), `batch_scores.csv` (from `make score-batch`).
+
+**Delivery semantics.** Delivery is at-least-once: the worker acks a batch only after its rows
+are written and fsynced, so after a crash the un-acked batch is delivered again. The output is
+idempotent by `session_id`: on restart the worker reloads the ids already in
+`scored_sessions.csv` and skips them (rejected messages are recognised by offset), so a crash
+and restart lose nothing and write nothing twice.
+
 ## Assumptions
 
 ## Repository layout

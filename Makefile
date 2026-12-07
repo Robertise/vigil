@@ -7,12 +7,12 @@ SHELL := /bin/sh
 # uv on PATH if present, else where the official installer puts it.
 UV ?= $(shell command -v uv 2>/dev/null || echo "$(HOME)/.local/bin/uv")
 
-.PHONY: help setup lock check-data train test lint clean
+.PHONY: help setup lock check-data train stream score-batch demo-failures test lint clean
 
 help: ## List available targets
 	@echo "Usage: make <target>"
 	@echo ""
-	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-15s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 setup: ## Install uv if missing, then create .venv from uv.lock (uv fetches Python 3.11 if needed)
 	@if ! command -v "$(UV)" >/dev/null 2>&1; then \
@@ -39,6 +39,15 @@ check-data: ## Verify data/raw/*.csv against data/raw/SHA256SUMS
 
 train: ## Retrain + evaluate; writes models/ and reports/ (NOT needed to run the pipeline: the model is committed)
 	"$(UV)" run python -m vigil.train
+
+stream: ## Replay the stream file through producer -> local log -> worker; writes outputs/
+	"$(UV)" run python -m vigil.run_stream
+
+score-batch: ## Score the whole stream file in one batch (parity reference); writes outputs/batch_scores.csv
+	"$(UV)" run python -m vigil.score_batch
+
+demo-failures: ## Run the four failure scenarios in temp dirs and print PASS/FAIL
+	"$(UV)" run python -m vigil.demo_failures
 
 test: ## Run the test suite
 	"$(UV)" run pytest -q

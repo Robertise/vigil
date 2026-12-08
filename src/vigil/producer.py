@@ -15,6 +15,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from vigil import transport as transport_mod
 from vigil.config import ConfigError, OutputPaths, display_path, load_settings
 from vigil.transport import Transport, TransportError, get_transport, now_iso
 
@@ -55,6 +56,8 @@ def publish_rows(
                 value = row if isinstance(row, str) else encode(row)
                 transport.publish(value)
                 published += 1
+            except TransportError:  # the transport itself is down: not a bad row, stop
+                raise
             except Exception as exc:  # one bad row must not stop the stream
                 if dead_fh is None:
                     dead_letter_path.parent.mkdir(parents=True, exist_ok=True)
@@ -98,9 +101,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     paths = settings.paths
+    redis = settings.transport == "redis"
     if args.reset:
-        reset_stream(paths)
-    elif paths.log.exists() and paths.log.stat().st_size > 0:
+        try:
+            transport_mod.reset_stream(settings)
+        except TransportError as exc:
+            print(f"producer: {exc}", file=sys.stderr)
+            return 2
+    elif not redis and paths.log.exists() and paths.log.stat().st_size > 0:
         print(f"producer: {display_path(paths.log)}: log exists; use --reset", file=sys.stderr)
         return 2
 
@@ -110,12 +118,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.limit is not None:
         raw = raw.head(args.limit)
     try:
-        transport = get_transport(settings.transport, settings.output_dir, "producer")
+        transport = get_transport(settings.transport, settings.output_dir, "producer", settings)
+        if redis and transport.stream_length() > 0:  # type: ignore[attr-defined]
+            transport.close()
+            print(f"producer: stream {settings.stream_key} exists; use --reset", file=sys.stderr)
+            return 2
     except TransportError as exc:
         print(f"producer: {exc}", file=sys.stderr)
         return 2
     rate = "unlimited" if settings.rate == 0 else f"{settings.rate:g} msg/s"
     source, target = display_path(settings.stream_csv), display_path(paths.log)
+    if redis:
+        target = transport.describe().split(" group ")[0]  # type: ignore[attr-defined]
     log(f"start: {len(raw)} rows from {source} -> {target} ({rate})")
 
     start = time.monotonic()
@@ -123,6 +137,9 @@ def main(argv: list[str] | None = None) -> int:
         published, dead = publish_rows(
             transport, raw.to_dict("records"), settings.rate, paths.producer_dead_letter
         )
+    except TransportError as exc:  # publish_rows dead-letters rows; this is the eos marker
+        print(f"producer: {exc}", file=sys.stderr)
+        return 3
     finally:
         transport.close()
     log(

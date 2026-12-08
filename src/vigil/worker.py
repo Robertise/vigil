@@ -2,9 +2,15 @@
 
 Per batch, in this order (what makes crash + restart lose nothing and duplicate nothing):
 append scored rows to ``scored_sessions.csv`` -> flush + fsync -> append dead letters ->
-flush -> [``VIGIL_CRASH_AFTER`` test hook] -> ack the batch's last offset.
-A crash before the ack re-delivers the batch; rows already written are recognised by
+flush -> [``VIGIL_CRASH_AFTER`` test hook] -> ack the batch's last offset (control messages
+included). A crash before the ack re-delivers the batch; rows already written are recognised by
 ``session_id`` (dead letters by offset) and skipped, so the output stays one row per session.
+
+A message the transport reports as delivered more than ``VIGIL_MAX_DELIVERIES`` times is
+dead-lettered as ``poison_message`` without being decoded. The worker stops (exit 0) once the
+transport is drained: the end-of-stream marker is published and everything up to it is acked.
+Exit codes: 2 = bad config / model / transport at start (no output touched), 3 = transport
+failed while running, 130 = interrupted, 137 = ``VIGIL_CRASH_AFTER`` test hook.
 """
 
 from __future__ import annotations
@@ -41,6 +47,7 @@ METRICS_EVERY_S = 2.0
 DEAD_LETTER_VALUE_MAX = 10_000
 EXIT_INTERRUPTED = 130
 EXIT_CRASH_HOOK = 137
+EXIT_TRANSPORT = 3
 
 
 def log(msg: str) -> None:
@@ -157,6 +164,7 @@ def summary_line(snap: dict[str, Any]) -> str:
         f"needs_review {snap['needs_review']}, lag {snap['lag']} (max {snap['lag_max']}), "
         f"latency p50 {ms(snap['latency_p50_ms'])} ms p95 {ms(snap['latency_p95_ms'])} ms, "
         f"{snap['rows_per_s']:.0f} rows/s"
+        + (f", pending {snap['pending']}" if snap.get("pending") is not None else "")
     )
 
 
@@ -181,8 +189,10 @@ class Worker:
         self.metrics_fh: IO[str] = paths.worker_metrics.open("a", encoding="utf-8", newline="\n")
         self.last_metrics = time.monotonic()
 
-    def emit_metrics(self, final: bool = False) -> None:
+    def emit_metrics(self, final: bool = False, transport_ok: bool = True) -> None:
         snap = self.metrics.snapshot(final)
+        if transport_ok:  # after a transport failure, do not spend the retry budget again
+            snap.update(self.transport.stats())
         self.metrics_fh.write(json.dumps(snap) + "\n")
         self.metrics_fh.flush()
         log(summary_line(snap))
@@ -206,8 +216,9 @@ class Worker:
             return scored, kept
 
     def process(self, batch: list[Message]) -> bool:
-        """Handle one batch. Returns True once the end-of-stream marker was reached."""
+        """Handle one batch. Returns True if it contained the end-of-stream marker."""
         eos = any(m.control == "eos" for m in batch)
+        max_deliveries = self.settings.max_deliveries
         data = [m for m in batch if m.control is None]
         rows: list[dict[str, str]] = []
         row_msgs: list[Message] = []
@@ -219,9 +230,13 @@ class Worker:
             self.metrics.processed += 1
             if self.settings.worker_delay_ms > 0:
                 time.sleep(self.settings.worker_delay_ms / 1000.0)
-            row, reason = decode(msg)
+            if msg.deliveries is not None and msg.deliveries > max_deliveries:
+                row, reason = None, "poison_message"
+            else:
+                row, reason = decode(msg)
             if row is None:
-                if msg.offset in self.dead_offsets:
+                pending_offsets = {rec["offset"] for rec in self._pending_dead}
+                if msg.offset in self.dead_offsets or msg.offset in pending_offsets:
                     self.metrics.duplicates_skipped += 1  # re-delivered, already dead-lettered
                     continue
                 self._pending_dead.append(dead_letter(msg, str(reason)))
@@ -266,8 +281,8 @@ class Worker:
             sys.stdout.flush()
             os._exit(EXIT_CRASH_HOOK)
 
-        if data:
-            self.transport.ack(data[-1].offset)
+        if batch:
+            self.transport.ack(batch[-1].offset)
         self.metrics.lag = self.transport.lag()
         self.metrics.lag_max = max(self.metrics.lag_max, self.metrics.lag)
         return eos
@@ -285,7 +300,10 @@ class Worker:
         try:
             while not self.stop_requested:
                 batch = self.transport.consume(self.settings.batch_size, wait_s)
-                if batch and self.process(batch):
+                if batch:
+                    self.process(batch)
+                if self.transport.is_drained():
+                    self.metrics.lag = self.transport.lag()
                     self.emit_metrics(final=True)
                     log("end of stream reached; every message before it is acked")
                     return 0
@@ -297,6 +315,10 @@ class Worker:
             self.emit_metrics(final=True)
             log("interrupted; the current batch was finished and acked")
             return EXIT_INTERRUPTED
+        except TransportError as exc:
+            print(f"worker: transport failed: {exc}", file=sys.stderr, flush=True)
+            self.emit_metrics(final=True, transport_ok=False)
+            return EXIT_TRANSPORT
         finally:
             self.metrics_fh.close()
             self.transport.close()
@@ -327,14 +349,21 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     paths = settings.paths
+    if settings.transport != "local":  # connect before any output file is created or touched
+        try:
+            transport = get_transport(settings.transport, settings.output_dir, "consumer", settings)
+        except TransportError as exc:
+            print(f"worker: {exc}", file=sys.stderr)
+            return 2
     if args.reset:
         reset_outputs(paths)
     paths.root.mkdir(parents=True, exist_ok=True)
-    try:
-        transport = get_transport(settings.transport, settings.output_dir, "consumer")
-    except TransportError as exc:
-        print(f"worker: {exc}", file=sys.stderr)
-        return 2
+    if settings.transport == "local":  # the local transport lives under the output dir
+        try:
+            transport = get_transport(settings.transport, settings.output_dir, "consumer", settings)
+        except TransportError as exc:
+            print(f"worker: {exc}", file=sys.stderr)
+            return 2
 
     worker = Worker(settings, model, transport, paths)
     if worker.seen:
@@ -343,6 +372,7 @@ def main(argv: list[str] | None = None) -> int:
         f"ready: model {model.model_version} (threshold {model.threshold:.4f}), "
         f"batch {settings.batch_size}, wait {settings.batch_wait_ms:g} ms, "
         f"output {display_path(paths.root)}"
+        + (f", {transport.describe()}" if hasattr(transport, "describe") else "")
     )
 
     def on_sigint(signum: int, frame: Any) -> None:

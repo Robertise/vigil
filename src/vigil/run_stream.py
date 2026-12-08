@@ -1,10 +1,13 @@
 """Run worker and producer together: ``python -m vigil.run_stream [--limit N]``.
 
-Order: remove the previous run's log and checkpoint (what ``producer --reset`` would do),
-start ``vigil.worker --reset``, wait until it reports that the model is loaded, then start
-``vigil.producer --reset [--limit N]``. The worker is up before the first message, so the
-latencies it reports are real streaming latencies, not process start-up time; and it can
-never read a stale log, because that log is gone before it starts.
+Order: delete the previous run's stream (``transport.reset_stream``: the local log and
+checkpoint, or the Redis stream key and its eos key), start ``vigil.worker --reset`` (which
+deletes output files and the local checkpoint, never the Redis stream), wait until it reports
+that the model is loaded, then start ``vigil.producer [--limit N]`` WITHOUT ``--reset``: on
+Redis, deleting the stream after the worker created its consumer group would delete the group.
+The worker is up before the first message, so the latencies it reports are real streaming
+latencies, not process start-up time; and it can never read a stale stream, because that
+stream is gone before it starts.
 
 Both children get this process's environment; their output is prefixed ``[producer]`` /
 ``[worker]``. If the worker exits non-zero the producer is terminated and the worker's code is
@@ -23,6 +26,7 @@ import time
 from typing import IO
 
 from vigil.config import ConfigError, load_settings
+from vigil.transport import TransportError, reset_stream
 
 WORKER_READY = "worker: ready:"  # printed by vigil.worker once the model is loaded
 POLL_S = 0.1
@@ -82,9 +86,12 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         print(f"run_stream: {exc}", file=sys.stderr)
         return 2
-    for path in (settings.paths.log, settings.paths.checkpoint):
-        path.unlink(missing_ok=True)
-    producer_args = ["--reset"] + ([] if args.limit is None else ["--limit", str(args.limit)])
+    try:
+        reset_stream(settings)
+    except TransportError as exc:
+        print(f"run_stream: {exc}", file=sys.stderr)
+        return 2
+    producer_args = [] if args.limit is None else ["--limit", str(args.limit)]
 
     lock = threading.Lock()
     ready = threading.Event()

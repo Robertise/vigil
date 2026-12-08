@@ -123,7 +123,7 @@ make demo-failures   # four failure scenarios in temp dirs, prints PASS/FAIL per
 |---|---|---|
 | `VIGIL_MODEL_PATH` | `models/model.joblib` | artifact; `model_meta.json` is read from the same directory |
 | `VIGIL_OUTPUT_DIR` | `outputs` | all runtime files (below) |
-| `VIGIL_TRANSPORT` | `local` | message transport; only `local` for now |
+| `VIGIL_TRANSPORT` | `local` | message transport: `local` or `redis` (see below) |
 | `VIGIL_RATE` | `500` | producer messages per second; `0` = unlimited |
 | `VIGIL_BATCH_SIZE` | `64` | max messages per worker micro-batch |
 | `VIGIL_BATCH_WAIT_MS` | `200` | max wait to fill a batch before scoring what is there |
@@ -143,6 +143,55 @@ are written and fsynced, so after a crash the un-acked batch is delivered again.
 idempotent by `session_id`: on restart the worker reloads the ids already in
 `scored_sessions.csv` and skips them (rejected messages are recognised by offset), so a crash
 and restart lose nothing and write nothing twice.
+
+#### Redis transport (optional, needs Docker)
+
+The same producer and worker can run over Redis Streams with a consumer group. Only Redis runs
+in Docker; Python still runs on the host through uv. The default `local` path never needs Docker
+or the `redis` package.
+
+Prerequisites: Docker with Compose v2 (`docker compose version`). On WSL without Docker Desktop's
+WSL integration, pass the Windows CLI: `make redis-up DOCKER=docker.exe` (and likewise for the
+targets below).
+
+```sh
+make redis-up             # start Redis 8 (compose.yaml, 127.0.0.1:6379) and wait until healthy
+make stream-redis         # producer -> Redis stream -> worker over the whole file; writes outputs/redis/
+make test-redis           # Redis tests (pytest -m redis); starts Redis first
+make demo-failures-redis  # crash + restart, dead consumer, poison entry, Redis down: PASS/FAIL table
+make redis-down           # stop Redis and delete its data
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `REDIS_URL` | `redis://localhost:6379/0` | `redis://` or `rediss://` URL; logs show only `host:port/db` |
+| `VIGIL_STREAM_KEY` | `vigil:sessions` | stream key; the end-of-stream marker key is `<key>:eos` |
+| `VIGIL_GROUP` | `vigil-workers` | consumer group |
+| `VIGIL_CONSUMER` | `worker-1` | consumer name; keep it stable so a restart replays its own pending entries |
+| `VIGIL_CLAIM_IDLE_MS` | `30000` | pending entries idle this long are claimed from other consumers |
+| `VIGIL_MAX_DELIVERIES` | `5` | an entry is processed at most this many times; a later delivery is dead-lettered |
+| `VIGIL_REDIS_RETRY_S` | `30` | total time budget for reconnect retries before giving up |
+
+Outputs go to `outputs/redis/` (same files as above, without `stream/`: the stream lives in
+Redis). To look inside:
+
+```sh
+docker compose exec redis redis-cli XINFO GROUPS vigil:sessions
+docker compose exec redis redis-cli XLEN vigil:sessions
+docker compose exec redis redis-cli XPENDING vigil:sessions vigil-workers
+```
+
+Delivery is still at-least-once. Redis keeps every delivered, un-acked entry in the group's
+pending entries list. A restarted worker with the same `VIGIL_CONSUMER` first replays its own
+pending entries. Entries a dead consumer left pending for `VIGIL_CLAIM_IDLE_MS` are claimed by a
+live one (`XAUTOCLAIM`). The output stays idempotent by `session_id`, as with `local`. An entry
+already delivered more than `VIGIL_MAX_DELIVERIES` times is a poison message: it is written to
+`dead_letter.jsonl` with reason `poison_message`, not decoded or scored, and acked, so it cannot
+stop the stream. The worker exits 0 once the end-of-stream marker is published and the group
+has no lag and nothing pending. It exits 2 if Redis is unreachable at start, before any output
+is touched, and 3 if Redis stays unreachable longer than `VIGIL_REDIS_RETRY_S` during the run.
+
+Pip users: `pip install redis==8.2.0`.
 
 ## Assumptions
 

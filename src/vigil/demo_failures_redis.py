@@ -10,6 +10,10 @@ R3 dead consumer     ``worker-2`` dies with entries pending; ``worker-1`` claims
 R4 poison entry      one entry already delivered ``VIGIL_MAX_DELIVERIES`` times to a consumer that
                      never acks -> ``worker-1`` claims it, dead-letters it as ``poison_message``
 R5 Redis unreachable worker exits 2 with a ``make redis-up`` hint and creates no output file
+R6 split             ``run_stream --workers 3``: every worker gets rows, the merge equals batch
+                     scoring of the same rows, nothing duplicated
+R7 one worker dies   ``worker-2`` exits 137 mid-run; the other two claim its pending entries;
+                     the merge drops the re-scored duplicates and still equals batch scoring
 
 R1 (full-file parity over Redis) runs in ``tests/test_redis.py`` only. The table has the same
 format as ``vigil.demo_failures``; exit 1 if any scenario fails.
@@ -17,6 +21,7 @@ format as ``vigil.demo_failures``; exit 1 if any scenario fails.
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import uuid
@@ -253,11 +258,120 @@ def unreachable(tmp: Path) -> Result:
     )
 
 
+def compare_with_batch(scored_csv: Path, limit: int = LIMIT) -> tuple[float, bool, int]:
+    """(max |delta risk_score|, flags/status/issues/needs_review identical, rows matched) of
+    ``scored_csv`` against ``score_frame`` on the first ``limit`` rows of the stream file."""
+    import numpy as np
+    import pandas as pd
+
+    from vigil.features import load_raw_csv
+    from vigil.scoring import load_model, score_frame
+
+    settings = load_settings()
+    if not scored_csv.exists():
+        return float("inf"), False, 0
+    s = pd.read_csv(scored_csv, dtype={"issues": str}, keep_default_na=False)
+    b = score_frame(load_model(settings.model_path), load_raw_csv(settings.stream_csv).head(limit))
+    m = s.merge(b, on="session_id", suffixes=("_s", "_b"))
+    if m.empty:
+        return float("inf"), False, 0
+    delta = float(np.abs(m["risk_score_s"] - m["risk_score_b"]).max())
+    same = all(
+        (m[f"{c}_s"] == m[f"{c}_b"]).all()
+        for c in ("is_flagged", "status", "issues", "needs_review")
+    )
+    return delta, same, len(m)
+
+
+def multi_worker(out: Path, key: str, **overrides: str) -> tuple[Any, dict[str, Any]]:
+    """``run_stream --workers 3 --limit LIMIT``; returns (process, merge summary or {})."""
+    proc = run_module(
+        "vigil.run_stream",
+        ["--workers", "3", "--limit", str(LIMIT)],
+        redis_env(out, key, **overrides),
+    )
+    summary_path = out / "merge_summary.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.exists() else {}
+    return proc, summary
+
+
+def split(tmp: Path) -> Result:
+    out = tmp / "r6_split"
+    with temp_stream() as key:
+        proc, summary = multi_worker(out, key)
+        info = group_info(key)
+    rows = read_scored(OutputPaths(out))
+    ids = {r["session_id"] for r in rows}
+    delta, same, matched = compare_with_batch(OutputPaths(out).scored)
+    per_worker = summary.get("workers", {})
+    passed = (
+        proc.returncode == 0
+        and len(rows) == len(ids) == LIMIT
+        and summary.get("duplicates_removed") == 0
+        and len(per_worker) == 3
+        and all(v > 0 for v in per_worker.values())
+        and matched == LIMIT
+        and delta <= 1e-12
+        and same
+        and (info.get("lag"), info.get("pending")) == (0, 0)
+    )
+    return Result(
+        "R6 split over 3 workers",
+        f"exit 0; {LIMIT} unique ids, 0 duplicates removed, every worker > 0 rows; "
+        "max abs(d) <= 1e-12 vs score_frame, same flags; lag 0, pending 0",
+        f"exit {proc.returncode}; {len(ids)} unique ids ({len(rows)} rows), "
+        f"{summary.get('duplicates_removed')} duplicates removed, workers {per_worker}; "
+        f"max abs(d) {delta:.3g}, same flags {same}; lag {info.get('lag')}, "
+        f"pending {info.get('pending')}",
+        passed,
+    )
+
+
+def worker_dies(tmp: Path) -> Result:
+    out = tmp / "r7_worker_dies"
+    with temp_stream() as key:
+        proc, summary = multi_worker(
+            out,
+            key,
+            VIGIL_CRASH_CONSUMER="worker-2",
+            VIGIL_CRASH_AFTER="100",
+            VIGIL_CLAIM_IDLE_MS="1000",
+        )
+        info = group_info(key)
+    warning = "WARNING: worker-2 exited 137; its pending entries were claimed by the other workers"
+    rows = read_scored(OutputPaths(out))
+    ids = {r["session_id"] for r in rows}
+    delta, same, matched = compare_with_batch(OutputPaths(out).scored)
+    removed = summary.get("duplicates_removed", -1)
+    passed = (
+        proc.returncode == 0
+        and warning in proc.stdout
+        and len(rows) == len(ids) == LIMIT
+        and removed >= 1
+        and matched == LIMIT
+        and delta <= 1e-12
+        and same
+        and info.get("pending") == 0
+    )
+    return Result(
+        "R7 one of 3 workers dies",
+        "worker-2 exit 137, run_stream exit 0 + WARNING; "
+        f"{LIMIT} unique ids, duplicates removed >= 1, max abs(d) <= 1e-12, same flags; pending 0",
+        f"run_stream exit {proc.returncode}, WARNING printed: {warning in proc.stdout}; "
+        f"{len(ids)} unique ids ({len(rows)} rows), {removed} duplicates removed, "
+        f"workers {summary.get('workers')}; max abs(d) {delta:.3g}, same flags {same}; "
+        f"pending {info.get('pending')}",
+        passed,
+    )
+
+
 SCENARIOS: tuple[Callable[[Path], Result], ...] = (
     crash_restart,
     dead_consumer,
     poison_entry,
     unreachable,
+    split,
+    worker_dies,
 )
 
 
@@ -265,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
     if not redis_available():
         url = urlsplit(load_settings().redis_url)  # host and port only: no password
         where = f"{url.hostname}:{url.port or 6379}"
-        print(f"note: Redis at {where} does not answer; R2-R4 will fail (run: make redis-up)")
+        print(f"note: Redis at {where} does not answer; only R5 can pass (run: make redis-up)")
     results: list[Result] = []
     with tempfile.TemporaryDirectory(prefix="vigil-redis-demo-", ignore_cleanup_errors=True) as tmp:
         for scenario in SCENARIOS:

@@ -8,13 +8,14 @@ plain ``make test``.
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from vigil import config, demo_failures_redis, features
+from vigil import config, demo_failures_redis, features, merge_outputs
 from vigil.config import ConfigError, load_settings
 from vigil.scoring import load_model, score_frame
 from vigil.transport import TransportError, get_transport, reset_stream
@@ -199,5 +200,131 @@ def test_r1_parity_with_batch(tmp_path: Path) -> None:
     ids=["r2_crash_restart", "r3_dead_consumer", "r4_poison"],
 )
 def test_redis_failure_scenarios(tmp_path: Path, scenario) -> None:
+    result = scenario(tmp_path)
+    assert result.passed, result.observed
+
+
+# ------------------------------------------------------------ several workers (task 04c)
+
+COLS = (
+    "session_id,account_id,event_ts,risk_score,is_flagged,threshold,status,issues,"
+    "needs_review,model_version,scored_at,latency_ms"
+)
+
+
+def _row(sid: str, score: str = "0.1234567890123456", at: str = "2026-01-01T00:00:00.000Z") -> str:
+    return f"{sid},acct,2026-09-01T00:00:00Z,{score},0,0.25,ok,,0,1.1.0,{at},12"
+
+
+def _part(root: Path, worker: str, rows: list[str], dead: list[dict] | None = None) -> None:
+    d = root / "workers" / worker
+    d.mkdir(parents=True)
+    (d / "scored_sessions.csv").write_text("\n".join([COLS, *rows]) + "\n", encoding="utf-8")
+    if dead is not None:
+        text = "".join(json.dumps(r) + "\n" for r in dead)
+        (d / "dead_letter.jsonl").write_text(text, encoding="utf-8")
+
+
+@pytest.fixture
+def stream_csv(tmp_path: Path) -> Path:
+    path = tmp_path / "stream.csv"
+    path.write_text("session_id,account_id\nc,x\na,x\nb,x\n", encoding="utf-8")
+    return path
+
+
+def test_merge_keeps_identical_duplicate_once_in_stream_order(
+    tmp_path: Path, stream_csv: Path, capsys
+) -> None:
+    out = tmp_path / "out"
+    _part(out, "worker-1", [_row("a"), _row("zz")])
+    _part(out, "worker-2", [_row("b"), _row("a", at="2026-01-01T00:00:09.000Z"), _row("c")])
+    assert merge_outputs.run(out, stream_csv) == 0
+    lines = (out / "scored_sessions.csv").read_text(encoding="utf-8").splitlines()
+    assert lines[0] == COLS
+    assert [ln.split(",")[0] for ln in lines[1:]] == ["c", "a", "b", "zz"]  # zz: not in file
+    assert lines[2] == _row("a")  # first seen kept, values not re-formatted
+    summary = json.loads((out / "merge_summary.json").read_text(encoding="utf-8"))
+    assert summary == {
+        "workers": {"worker-1": 2, "worker-2": 3},
+        "rows_in": 5,
+        "rows_out": 4,
+        "duplicates_removed": 1,
+        "dead_letters": 0,
+    }
+    assert "merge: 4 rows from 2 workers (worker-1 2, worker-2 3), 1 duplicates removed" in (
+        capsys.readouterr().out
+    )
+    before = (out / "scored_sessions.csv").read_bytes()
+    assert merge_outputs.run(out, stream_csv) == 0  # re-runnable, same output
+    assert (out / "scored_sessions.csv").read_bytes() == before
+
+
+def test_merge_conflicting_duplicate_exits_1_and_writes_nothing(
+    tmp_path: Path, stream_csv: Path, capsys
+) -> None:
+    out = tmp_path / "out"
+    _part(out, "worker-1", [_row("a"), _row("b")])
+    _part(out, "worker-2", [_row("a", score="0.2234567890123456")])
+    assert merge_outputs.run(out, stream_csv) == 1
+    assert "a" in capsys.readouterr().err
+    for name in ("scored_sessions.csv", "dead_letter.jsonl", "merge_summary.json"):
+        assert not (out / name).exists()
+
+
+def test_merge_tolerates_last_bit_score_difference(tmp_path: Path, stream_csv: Path) -> None:
+    # Re-scoring a row in a different batch can change the last bit of its probability.
+    out = tmp_path / "out"
+    _part(out, "worker-1", [_row("a", score="0.1234567890123456")])
+    _part(out, "worker-2", [_row("a", score="0.12345678901234565")])
+    assert merge_outputs.run(out, stream_csv) == 0
+    lines = (out / "scored_sessions.csv").read_text(encoding="utf-8").splitlines()
+    assert lines[1] == _row("a", score="0.1234567890123456")  # first seen, text unchanged
+
+
+def test_merge_dedupes_dead_letters_by_offset(tmp_path: Path, stream_csv: Path) -> None:
+    out = tmp_path / "out"
+    _part(out, "worker-1", [_row("a")], dead=[{"offset": 7, "reason": "not_json"}])
+    _part(
+        out,
+        "worker-2",
+        [],
+        dead=[{"offset": 3, "reason": "not_object"}, {"offset": 7, "reason": "dup"}],
+    )
+    assert merge_outputs.run(out, stream_csv) == 0
+    dead = [json.loads(x) for x in (out / "dead_letter.jsonl").read_text().splitlines()]
+    assert [(d["offset"], d["reason"]) for d in dead] == [(3, "not_object"), (7, "not_json")]
+    assert json.loads((out / "merge_summary.json").read_text())["dead_letters"] == 2
+
+
+def test_merge_without_parts_exits_2(tmp_path: Path, stream_csv: Path, capsys) -> None:
+    assert merge_outputs.run(tmp_path / "empty", stream_csv) == 2
+    assert "no part files" in capsys.readouterr().err
+
+
+def test_run_stream_local_rejects_several_workers(tmp_path: Path) -> None:
+    env = demo_failures_redis.child_env(tmp_path / "out", VIGIL_TRANSPORT="local")
+    proc = demo_failures_redis.run_module("vigil.run_stream", ["--workers", "2"], env)
+    assert proc.returncode == 2
+    assert proc.stderr.strip() == (
+        "run_stream: local transport supports one worker (use VIGIL_TRANSPORT=redis for more)"
+    )
+    assert not (tmp_path / "out").exists()
+
+
+def test_workers_setting() -> None:
+    assert load_settings({}).workers == 1 and load_settings({}).crash_consumer is None
+    assert load_settings({"VIGIL_WORKERS": "3"}).workers == 3
+    with pytest.raises(ConfigError, match="must be an integer >= 1"):
+        load_settings({"VIGIL_WORKERS": "0"})
+
+
+@pytest.mark.redis
+@needs_redis
+@pytest.mark.parametrize(
+    "scenario",
+    [demo_failures_redis.split, demo_failures_redis.worker_dies],
+    ids=["r6_split", "r7_worker_dies"],
+)
+def test_multi_worker_scenarios(tmp_path: Path, scenario) -> None:
     result = scenario(tmp_path)
     assert result.passed, result.observed

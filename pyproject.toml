@@ -33,6 +33,7 @@ required-version = ">=0.10"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["redis: needs a running Redis (make redis-up)"]
 
 [tool.ruff]
 line-length = 100

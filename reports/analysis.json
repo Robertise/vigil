@@ -1,0 +1,614 @@
+{
+  "data_facts": {
+    "F1": {
+      "base_rate": 0.042035,
+      "overlap_accounts": 0,
+      "positives": 646,
+      "rows": 15368,
+      "stream_accounts": 40,
+      "stream_rows": 4430,
+      "train_accounts": 140
+    },
+    "F2": {
+      "heavy_accounts": [
+        "acct_0003",
+        "acct_0015",
+        "acct_0053",
+        "acct_0071",
+        "acct_0107",
+        "acct_0145"
+      ],
+      "heavy_positives": 583,
+      "heavy_rate_rule": "account positive rate > 0.5",
+      "n_heavy_accounts": 6,
+      "positive_rate_heavy": 0.891437,
+      "positive_rate_normal": 0.004282,
+      "rows_heavy": 654,
+      "rows_normal": 14714,
+      "share_of_all_positives": 0.902477
+    },
+    "F3": {
+      "n": 15368,
+      "share_hour_of_day_equals_utc_hour": 0.040083
+    },
+    "F4": {
+      "all": {
+        "n": 15368,
+        "positive_rate_day": 0.033152,
+        "positive_rate_night": 0.055955,
+        "share_of_sessions_at_night": 0.389576
+      },
+      "heavy": {
+        "n": 654,
+        "positive_rate_day": 0.885621,
+        "positive_rate_night": 0.896552,
+        "share_of_sessions_at_night": 0.53211
+      },
+      "night_hours_utc": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        20,
+        21,
+        22,
+        23
+      ],
+      "normal": {
+        "n": 14714,
+        "positive_rate_day": 0.004408,
+        "positive_rate_night": 0.004079,
+        "share_of_sessions_at_night": 0.38324
+      }
+    },
+    "F5": {
+      "handshake_ms": {
+        "0": {
+          "median": 58.06,
+          "n": 14722
+        },
+        "1": {
+          "median": 221.105,
+          "n": 646
+        }
+      },
+      "sensor_consistency": {
+        "0": {
+          "median": 0.858,
+          "n": 14110
+        },
+        "1": {
+          "median": 0.1775,
+          "n": 624
+        }
+      }
+    },
+    "F6": {
+      "handshake_ms": {
+        "n": 15368,
+        "roc_auc": 0.937284
+      },
+      "n_permissions": {
+        "n": 15368,
+        "roc_auc": 0.654047
+      },
+      "retry_count": {
+        "n": 15368,
+        "roc_auc": 0.862813
+      },
+      "sensor_consistency": {
+        "n": 14734,
+        "roc_auc": 0.040924
+      },
+      "step_ratio": {
+        "n": 15368,
+        "roc_auc": 0.828597
+      }
+    },
+    "F7": {
+      "median_sensor_consistency": {
+        "stream": 0.761,
+        "train": 0.845,
+        "train_normal": 0.859
+      },
+      "n": {
+        "stream": 4249,
+        "train": 14734,
+        "train_normal": 14106
+      },
+      "stream_distinct_versions": 35,
+      "stream_versions_not_in_train": 30,
+      "train_distinct_versions": 120
+    },
+    "F8": {
+      "stream": {
+        "median_abs_rel_diff": 0.007389,
+        "n": 4428,
+        "pearson_log": 0.999607
+      },
+      "train": {
+        "median_abs_rel_diff": 0.007709,
+        "n": 15368,
+        "pearson_log": 0.999635
+      }
+    },
+    "F9": {
+      "handshake_ms": {
+        "between_account_share": 0.58521,
+        "n": 15368,
+        "roc_auc_all": 0.937284,
+        "roc_auc_normal": 0.681879
+      },
+      "noise_a": {
+        "between_account_share": 0.93781,
+        "n": 15368,
+        "roc_auc_all": 0.641229,
+        "roc_auc_normal": 0.460837
+      },
+      "process_count": {
+        "between_account_share": 0.891639,
+        "n": 15368,
+        "roc_auc_all": 0.610898,
+        "roc_auc_normal": 0.505995
+      },
+      "retry_count": {
+        "between_account_share": 0.192448,
+        "n": 15368,
+        "roc_auc_all": 0.862813,
+        "roc_auc_normal": 0.720092
+      },
+      "sensor_consistency": {
+        "between_account_share": 0.832637,
+        "n": 14734,
+        "roc_auc_all": 0.040924,
+        "roc_auc_normal": 0.280425
+      },
+      "storage_free_ratio": {
+        "between_account_share": 0.826949,
+        "n": 15368,
+        "roc_auc_all": 0.45055,
+        "roc_auc_normal": 0.498243
+      }
+    }
+  },
+  "malformed_fields": {
+    "baseline_flagged": 249,
+    "variants": {
+      "event_ts": {
+        "baseline_flagged": 249,
+        "change": "every value -> \"\"",
+        "lost_flag": 7,
+        "lost_flag_needs_review": 0,
+        "median_score_drop": 2.3e-05,
+        "share_still_flagged": 0.971888,
+        "still_flagged": 242
+      },
+      "handshake_ms": {
+        "baseline_flagged": 249,
+        "change": "every value -> \"N/A\"",
+        "lost_flag": 75,
+        "lost_flag_needs_review": 75,
+        "median_score_drop": 0.295719,
+        "share_still_flagged": 0.698795,
+        "still_flagged": 174
+      },
+      "retry_count": {
+        "baseline_flagged": 249,
+        "change": "every value -> \"-\"",
+        "lost_flag": 26,
+        "lost_flag_needs_review": 26,
+        "median_score_drop": 0.066055,
+        "share_still_flagged": 0.895582,
+        "still_flagged": 223
+      },
+      "sensor_payload": {
+        "baseline_flagged": 249,
+        "change": "first half of the JSON string",
+        "lost_flag": 46,
+        "lost_flag_needs_review": 46,
+        "median_score_drop": 0.091854,
+        "share_still_flagged": 0.815261,
+        "still_flagged": 203
+      }
+    }
+  },
+  "model_version": "1.1.0",
+  "segments": {
+    "sanity_check": "all-group PR-AUC equals metrics.json pooled_oof within 1e-6",
+    "seeds": {
+      "1": {
+        "all": {
+          "accounts": 111,
+          "base_rate": 0.038789,
+          "flagged": 527,
+          "fp": 108,
+          "fpr": 0.009195,
+          "positives": 474,
+          "pr_auc": 0.914106,
+          "precision": 0.795066,
+          "recall": 0.883966,
+          "roc_auc": 0.986037,
+          "rows": 12220,
+          "tp": 419
+        },
+        "heavy": {
+          "accounts": 4,
+          "base_rate": 0.898734,
+          "flagged": 425,
+          "fp": 16,
+          "fpr": 0.333333,
+          "positives": 426,
+          "pr_auc": 0.992646,
+          "precision": 0.962353,
+          "recall": 0.960094,
+          "roc_auc": 0.940043,
+          "rows": 474,
+          "tp": 409
+        },
+        "normal": {
+          "accounts": 107,
+          "base_rate": 0.004086,
+          "flagged": 102,
+          "fp": 92,
+          "fpr": 0.007865,
+          "positives": 48,
+          "pr_auc": 0.137407,
+          "precision": 0.098039,
+          "recall": 0.208333,
+          "roc_auc": 0.884357,
+          "rows": 11746,
+          "tp": 10
+        }
+      },
+      "2": {
+        "all": {
+          "accounts": 111,
+          "base_rate": 0.038789,
+          "flagged": 533,
+          "fp": 117,
+          "fpr": 0.009961,
+          "positives": 474,
+          "pr_auc": 0.910189,
+          "precision": 0.780488,
+          "recall": 0.877637,
+          "roc_auc": 0.985904,
+          "rows": 12220,
+          "tp": 416
+        },
+        "heavy": {
+          "accounts": 4,
+          "base_rate": 0.898734,
+          "flagged": 423,
+          "fp": 15,
+          "fpr": 0.3125,
+          "positives": 426,
+          "pr_auc": 0.993525,
+          "precision": 0.964539,
+          "recall": 0.957746,
+          "roc_auc": 0.946987,
+          "rows": 474,
+          "tp": 408
+        },
+        "normal": {
+          "accounts": 107,
+          "base_rate": 0.004086,
+          "flagged": 110,
+          "fp": 102,
+          "fpr": 0.008719,
+          "positives": 48,
+          "pr_auc": 0.116546,
+          "precision": 0.072727,
+          "recall": 0.166667,
+          "roc_auc": 0.882296,
+          "rows": 11746,
+          "tp": 8
+        }
+      },
+      "3": {
+        "all": {
+          "accounts": 111,
+          "base_rate": 0.038789,
+          "flagged": 551,
+          "fp": 135,
+          "fpr": 0.011493,
+          "positives": 474,
+          "pr_auc": 0.898871,
+          "precision": 0.754991,
+          "recall": 0.877637,
+          "roc_auc": 0.985023,
+          "rows": 12220,
+          "tp": 416
+        },
+        "heavy": {
+          "accounts": 4,
+          "base_rate": 0.898734,
+          "flagged": 419,
+          "fp": 14,
+          "fpr": 0.291667,
+          "positives": 426,
+          "pr_auc": 0.992996,
+          "precision": 0.966587,
+          "recall": 0.950704,
+          "roc_auc": 0.941461,
+          "rows": 474,
+          "tp": 405
+        },
+        "normal": {
+          "accounts": 107,
+          "base_rate": 0.004086,
+          "flagged": 132,
+          "fp": 121,
+          "fpr": 0.010344,
+          "positives": 48,
+          "pr_auc": 0.110704,
+          "precision": 0.083333,
+          "recall": 0.229167,
+          "roc_auc": 0.878998,
+          "rows": 11746,
+          "tp": 11
+        }
+      }
+    },
+    "threshold": 0.2527319469636294
+  },
+  "stream_flags": {
+    "flag_rate": 0.056208,
+    "flagged": 249,
+    "other_accounts": 38,
+    "other_flag_rate": 0.010228,
+    "other_flags": 43,
+    "other_rows": 4204,
+    "per_account": [
+      {
+        "account_id": "acct_0017",
+        "flagged": 126,
+        "rate": 0.976744,
+        "rows": 129
+      },
+      {
+        "account_id": "acct_0050",
+        "flagged": 80,
+        "rate": 0.824742,
+        "rows": 97
+      },
+      {
+        "account_id": "acct_0119",
+        "flagged": 17,
+        "rate": 0.158879,
+        "rows": 107
+      },
+      {
+        "account_id": "acct_0115",
+        "flagged": 7,
+        "rate": 0.061947,
+        "rows": 113
+      },
+      {
+        "account_id": "acct_0061",
+        "flagged": 4,
+        "rate": 0.03125,
+        "rows": 128
+      },
+      {
+        "account_id": "acct_0041",
+        "flagged": 3,
+        "rate": 0.025424,
+        "rows": 118
+      },
+      {
+        "account_id": "acct_0104",
+        "flagged": 3,
+        "rate": 0.026549,
+        "rows": 113
+      },
+      {
+        "account_id": "acct_0018",
+        "flagged": 2,
+        "rate": 0.02381,
+        "rows": 84
+      },
+      {
+        "account_id": "acct_0033",
+        "flagged": 2,
+        "rate": 0.015385,
+        "rows": 130
+      },
+      {
+        "account_id": "acct_0163",
+        "flagged": 2,
+        "rate": 0.016529,
+        "rows": 121
+      },
+      {
+        "account_id": "acct_0035",
+        "flagged": 1,
+        "rate": 0.009174,
+        "rows": 109
+      },
+      {
+        "account_id": "acct_0130",
+        "flagged": 1,
+        "rate": 0.007874,
+        "rows": 127
+      },
+      {
+        "account_id": "acct_0173",
+        "flagged": 1,
+        "rate": 0.007353,
+        "rows": 136
+      },
+      {
+        "account_id": "acct_0004",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 137
+      },
+      {
+        "account_id": "acct_0011",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 110
+      },
+      {
+        "account_id": "acct_0013",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 100
+      },
+      {
+        "account_id": "acct_0021",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 127
+      },
+      {
+        "account_id": "acct_0029",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 125
+      },
+      {
+        "account_id": "acct_0038",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 126
+      },
+      {
+        "account_id": "acct_0066",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 114
+      },
+      {
+        "account_id": "acct_0077",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 101
+      },
+      {
+        "account_id": "acct_0081",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 119
+      },
+      {
+        "account_id": "acct_0094",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 81
+      },
+      {
+        "account_id": "acct_0099",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 96
+      },
+      {
+        "account_id": "acct_0102",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 99
+      },
+      {
+        "account_id": "acct_0112",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 139
+      },
+      {
+        "account_id": "acct_0114",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 94
+      },
+      {
+        "account_id": "acct_0116",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 98
+      },
+      {
+        "account_id": "acct_0117",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 127
+      },
+      {
+        "account_id": "acct_0126",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 99
+      },
+      {
+        "account_id": "acct_0128",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 89
+      },
+      {
+        "account_id": "acct_0142",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 101
+      },
+      {
+        "account_id": "acct_0144",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 101
+      },
+      {
+        "account_id": "acct_0146",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 119
+      },
+      {
+        "account_id": "acct_0157",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 93
+      },
+      {
+        "account_id": "acct_0160",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 113
+      },
+      {
+        "account_id": "acct_0161",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 87
+      },
+      {
+        "account_id": "acct_0170",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 96
+      },
+      {
+        "account_id": "acct_0172",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 99
+      },
+      {
+        "account_id": "acct_0177",
+        "flagged": 0,
+        "rate": 0.0,
+        "rows": 128
+      }
+    ],
+    "rows": 4430,
+    "top2_accounts": [
+      "acct_0017",
+      "acct_0050"
+    ],
+    "top2_flags": 206,
+    "top2_share_of_flags": 0.827309
+  },
+  "threshold": 0.2527319469636294
+}

@@ -67,7 +67,7 @@ What you should see (progress numbers vary a little between runs):
 
 | File | What is in it |
 | :--- | :--- |
-| `outputs/scored_sessions.csv` | one row per session: `risk_score`, `is_flagged`, `status` (`ok` / `degraded`), `issues`, `needs_review`, `latency_ms` |
+| `outputs/scored_sessions.csv` | one row per session: `session_id`, `risk_score`, `is_flagged`, `status` (`ok` / `degraded`), `issues`, `needs_review`, `latency_ms` |
 | `outputs/worker_metrics.jsonl` | a metrics line every 2 s: processed, flagged, lag, p50 / p95 latency |
 | `outputs/dead_letter.jsonl` | messages that could not be decoded, with a reason (not created on this file: every row decodes) |
 
@@ -131,6 +131,7 @@ Everything has a default. Relative paths resolve against the repo root, and an i
 | `VIGIL_BATCH_SIZE` · `VIGIL_BATCH_WAIT_MS` | `64` · `200` | micro-batch size and the longest wait to fill one |
 | `VIGIL_WORKERS` | `1` | workers started by `run_stream` (more than 1 needs `redis`) |
 | `REDIS_URL` | `redis://localhost:6379/0` | `redis://` or `rediss://`; logs never show the password |
+| `VIGIL_REDIS_PORT` | `6379` | host port `make redis-up` publishes Redis on; if you change it (say a local Redis already uses 6379), set `REDIS_URL` to the same port |
 | `VIGIL_STREAM_KEY` · `VIGIL_GROUP` · `VIGIL_CONSUMER` | `vigil:sessions` · `vigil-workers` · `worker-1` | stream, consumer group, consumer name |
 | `VIGIL_CLAIM_IDLE_MS` | `30000` | pending entries idle this long are claimed from a dead consumer |
 | `VIGIL_MAX_DELIVERIES` | `5` | a message is processed at most this many times, then dead-lettered |
@@ -251,7 +252,7 @@ All tables: [`reports/model_report.md`](reports/model_report.md), rewritten by `
 
 | What goes wrong | What happens | Shown by |
 | :--- | :--- | :--- |
-| Malformed record (8 in the file) | scored anyway: `status = degraded` plus an issue code such as `bad_json:sensor_payload` | `make test` |
+| Malformed record (8 in the file) | scored anyway: `status = degraded` plus an issue code such as `bad_json:sensor_payload` | `make test`, `make verify` (lists all 8) |
 | A message that is not even JSON | written to `dead_letter.jsonl` with a reason; the worker carries on | `make demo-failures` (1) |
 | Model missing, corrupt or built with another scikit-learn | exit 2 with a clear message, before any output exists | `make demo-failures` (2) |
 | Consumer falls behind | messages wait in the log or stream, lag is logged every 2 s, batches stay at 64 | `make demo-failures` (3) |
@@ -275,7 +276,7 @@ All tables: [`reports/model_report.md`](reports/model_report.md), rewritten by `
 </details>
 
 <details>
-<summary><b>At 100× the volume</b></summary>
+<summary><b>With more time, or at 100× the volume</b></summary>
 <br>
 
 - **Kafka or Redpanda, partitioned by `account_id`.** Order holds within an account and workers scale with partitions. My local log is the one-partition version of the same idea: a cumulative offset per partition.

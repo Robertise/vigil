@@ -129,6 +129,8 @@ make demo-failures   # four failure scenarios in temp dirs, prints PASS/FAIL per
 | `VIGIL_BATCH_WAIT_MS` | `200` | max wait to fill a batch before scoring what is there |
 | `VIGIL_WORKER_DELAY_MS` | `0` | artificial per-message worker delay (slow-consumer demo only) |
 | `VIGIL_CRASH_AFTER` | unset | **test hook**: the worker exits with code 137 after writing the batch containing its N-th message, before acking it |
+| `VIGIL_WORKERS` | `1` | workers `run_stream` starts; more than 1 needs `VIGIL_TRANSPORT=redis` |
+| `VIGIL_CRASH_CONSUMER` | unset | **test hook** (read by `run_stream` only): give `VIGIL_CRASH_AFTER` to this consumer only |
 
 An invalid value (e.g. `VIGIL_RATE=abc`) stops the command with one error line and exit code 2.
 
@@ -157,6 +159,7 @@ targets below).
 ```sh
 make redis-up             # start Redis 8 (compose.yaml, 127.0.0.1:6379) and wait until healthy
 make stream-redis         # producer -> Redis stream -> worker over the whole file; writes outputs/redis/
+make stream-redis WORKERS=3   # the same with 3 workers in one consumer group, parts merged at the end
 make test-redis           # Redis tests (pytest -m redis); starts Redis first
 make demo-failures-redis  # crash + restart, dead consumer, poison entry, Redis down: PASS/FAIL table
 make redis-down           # stop Redis and delete its data
@@ -172,8 +175,12 @@ make redis-down           # stop Redis and delete its data
 | `VIGIL_MAX_DELIVERIES` | `5` | an entry is processed at most this many times; a later delivery is dead-lettered |
 | `VIGIL_REDIS_RETRY_S` | `30` | total time budget for reconnect retries before giving up |
 
-Outputs go to `outputs/redis/` (same files as above, without `stream/`: the stream lives in
-Redis). To look inside:
+Outputs go to `outputs/redis/`. There is no `stream/` folder because the stream lives in Redis.
+Each worker k writes its own part to `outputs/redis/workers/worker-k/`:
+`scored_sessions.csv`, `dead_letter.jsonl` and `worker_metrics.jsonl`. This holds for one worker
+too. At the end `run_stream` merges the parts into `outputs/redis/scored_sessions.csv` and
+`outputs/redis/dead_letter.jsonl`. It also writes `outputs/redis/merge_summary.json` with rows
+per worker, rows in and out, duplicates removed and dead letters. To look inside Redis:
 
 ```sh
 docker compose exec redis redis-cli XINFO GROUPS vigil:sessions
@@ -190,6 +197,29 @@ already delivered more than `VIGIL_MAX_DELIVERIES` times is a poison message: it
 stop the stream. The worker exits 0 once the end-of-stream marker is published and the group
 has no lag and nothing pending. It exits 2 if Redis is unreachable at start, before any output
 is touched, and 3 if Redis stays unreachable longer than `VIGIL_REDIS_RETRY_S` during the run.
+
+**Several workers.** `make stream-redis WORKERS=3` (or `run_stream --workers 3`) starts
+`worker-1` to `worker-3` in the group `vigil-workers`. Redis hands each new entry to exactly one
+of them. Each worker writes only its own part files. With one writer per file, no locking is
+needed, and each part keeps the crash-safe write-then-ack order of a single worker. The merge
+keeps one row per `session_id` and orders rows as in the stream file, so its output has the same
+content as a one-worker run (only `scored_at` and `latency_ms` differ). A duplicate can only come
+from a batch that a worker wrote but did not ack before it died; another worker then claimed and
+re-scored it. The merge checks that duplicates are identical apart from `scored_at` and
+`latency_ms`, with one allowance: `risk_score` may differ by up to 1e-12. Re-scoring a row
+together with different rows can change the last bit of its probability, about 1 row in 80, by
+about 2e-16. If they differ beyond that, it lists the ids, exits 1 and writes nothing. The row
+kept is the first one seen, with its text unchanged. If a worker dies
+mid-run, the others keep going: after `VIGIL_CLAIM_IDLE_MS` they claim its pending entries, and
+the group still drains. `run_stream` then merges, prints
+`WARNING: worker-2 exited 137; its pending entries were claimed by the other workers` and exits
+0. If every worker fails, there is no merge. The last line reports rows/s from producer start
+to the last worker's exit. Throughput depends on the machine and on `VIGIL_RATE` (`500` by
+default, `0` for unlimited), so no figure is promised here. To re-run the merge by hand:
+
+```sh
+VIGIL_OUTPUT_DIR=outputs/redis uv run python -m vigil.merge_outputs
+```
 
 Pip users: `pip install redis==8.2.0`.
 

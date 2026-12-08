@@ -8,6 +8,8 @@ SHELL := /bin/sh
 UV ?= $(shell command -v uv 2>/dev/null || echo "$(HOME)/.local/bin/uv")
 # Docker CLI, used only by the Redis targets (WSL without Docker Desktop integration: DOCKER=docker.exe).
 DOCKER ?= docker
+# Workers in the Redis consumer group for stream-redis (e.g. make stream-redis WORKERS=3).
+WORKERS ?= 1
 
 .PHONY: help setup lock check-data train stream score-batch demo-failures test lint clean \
 	redis-up redis-down stream-redis test-redis demo-failures-redis
@@ -58,8 +60,8 @@ redis-up: ## Start Redis in Docker and wait until it is healthy
 redis-down: ## Stop Redis and delete its data
 	$(DOCKER) compose down -v
 
-stream-redis: redis-up ## Run the stream over Redis Streams (needs Docker); writes outputs/redis/
-	VIGIL_TRANSPORT=redis VIGIL_OUTPUT_DIR=outputs/redis "$(UV)" run --extra redis python -m vigil.run_stream
+stream-redis: redis-up ## Stream over Redis Streams (needs Docker), WORKERS=3 for 3 workers; outputs/redis/
+	VIGIL_TRANSPORT=redis VIGIL_OUTPUT_DIR=outputs/redis "$(UV)" run --extra redis python -m vigil.run_stream --workers $(WORKERS)
 
 test-redis: redis-up ## Run the Redis tests (starts Redis first)
 	"$(UV)" run --extra redis pytest -q -m redis

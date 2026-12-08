@@ -73,6 +73,8 @@ What you should see (progress numbers vary a little between runs):
 
 `make verify` prints six PASS lines (columns, complete, unique, no extra ids, dead letters, parity with batch scoring), lists the 8 degraded rows and ends with `verify: PASS (6/6 checks)`. For the Redis run: `VIGIL_OUTPUT_DIR=outputs/redis make verify`.
 
+Tested from scratch: every push runs these steps on fresh GitHub machines ([CI](https://github.com/Robertise/vigil/actions/workflows/ci.yml): Ubuntu and macOS, plus Ubuntu with Redis in Docker), and I ran them by hand in a bare `ubuntu:24.04` container, starting from the `apt-get` line.
+
 <details>
 <summary><b>Redis Streams path (optional, needs Docker)</b></summary>
 <br>

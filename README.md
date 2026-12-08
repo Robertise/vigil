@@ -39,7 +39,7 @@
 
 ## How to run
 
-You need a shell, `make`, `curl` and internet. I built and tested Vigil with **Python 3.11**. `make setup` installs [uv](https://docs.astral.sh/uv/) if it is missing, and uv fetches Python 3.11 and the packages pinned in `uv.lock`. Docker is only needed for the optional Redis path. On Windows, run the commands in WSL or Git Bash.
+You need a shell, `make`, `curl` and internet. I built and tested Vigil with **Python 3.11**. `make setup` installs [uv](https://docs.astral.sh/uv/) if it is missing, and uv fetches Python 3.11 and the packages pinned in `uv.lock`. Docker is only needed for the optional Redis path. On Windows, use WSL ([steps below](#on-windows)) or Git Bash.
 
 On a minimal Debian or Ubuntu image (a fresh container, for example), install the tools first (prefix with `sudo` if you are not root):
 
@@ -73,7 +73,30 @@ What you should see (progress numbers vary a little between runs):
 
 `make verify` prints six PASS lines (columns, complete, unique, no extra ids, dead letters, parity with batch scoring), lists the 8 degraded rows and ends with `verify: PASS (6/6 checks)`. For the Redis run: `VIGIL_OUTPUT_DIR=outputs/redis make verify`.
 
-Tested from scratch: every push runs these steps on fresh GitHub machines ([CI](https://github.com/Robertise/vigil/actions/workflows/ci.yml): Ubuntu and macOS, plus Ubuntu with Redis in Docker), and I ran them by hand in a bare `ubuntu:24.04` container, starting from the `apt-get` line.
+Tested from scratch: every push runs these steps on fresh GitHub machines ([CI](https://github.com/Robertise/vigil/actions/workflows/ci.yml): Ubuntu and macOS, plus Ubuntu with Redis in Docker), and I ran them by hand in a bare `ubuntu:24.04` container, starting from the `apt-get` line, and in WSL (Ubuntu) on Windows.
+
+<a id="on-windows"></a>
+<details>
+<summary><b>On Windows (WSL)</b></summary>
+<br>
+
+WSL runs Ubuntu inside Windows, so the Linux steps work unchanged. If WSL is not installed yet, run this in PowerShell as administrator and restart when asked:
+
+```powershell
+wsl --install -d Ubuntu
+```
+
+Open the Ubuntu terminal, stay in your Linux home (`cd ~`), then:
+
+```sh
+sudo apt-get update && sudo apt-get install -y make curl git ca-certificates
+git clone https://github.com/Robertise/vigil.git && cd vigil
+make setup && make stream && make verify
+```
+
+The repo is an ordinary folder on your machine: open it in File Explorer at `\\wsl$\Ubuntu\home\<your-user>\vigil`, or run `code .` in that terminal (VS Code with its WSL extension).
+
+</details>
 
 <details>
 <summary><b>Redis Streams path (optional, needs Docker)</b></summary>

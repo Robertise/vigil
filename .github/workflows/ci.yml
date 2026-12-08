@@ -1,0 +1,61 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Ubuntu, no Docker (README path)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      # No setup-python on purpose: make setup installs uv, and uv fetches Python 3.11.
+      - run: make setup
+      - run: make check-data
+      - run: make lint
+      - run: make test
+      - run: make stream
+      - run: make verify
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scored-sessions-ubuntu
+          path: |
+            outputs/scored_sessions.csv
+            outputs/worker_metrics.jsonl
+          if-no-files-found: warn
+
+  macos:
+    name: macOS, no Docker (README path)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: make setup
+      - run: make check-data
+      - run: make test
+      - run: make stream
+      - run: make verify
+
+  redis:
+    name: Ubuntu, Redis in Docker (optional path)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: make setup
+      - run: make stream-redis WORKERS=3
+      - run: make verify
+        env:
+          VIGIL_OUTPUT_DIR: outputs/redis
+      - run: make test-redis
+      - run: make demo-failures-redis
+      - if: always()
+        run: make redis-down

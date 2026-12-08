@@ -40,6 +40,12 @@
 
 You need a shell, `make`, `curl` and internet. I built and tested Vigil with **Python 3.11**. `make setup` installs [uv](https://docs.astral.sh/uv/) if it is missing, and uv fetches Python 3.11 and the packages pinned in `uv.lock`. Docker is only needed for the optional Redis path.
 
+On a minimal Debian or Ubuntu image (a fresh container, for example), install the tools first (prefix with `sudo` if you are not root):
+
+```sh
+apt-get update && apt-get install -y make curl git ca-certificates
+```
+
 ```sh
 git clone https://github.com/Robertise/vigil.git && cd vigil
 make setup     # uv + Python 3.11 + pinned packages (about a minute)
@@ -96,6 +102,8 @@ You should see the same final numbers as `make stream`, then `merge: 4430 rows f
 | `make train` | retrain and rewrite `models/` and `reports/` (not needed: the model is committed) |
 | `make redis-up` · `make redis-down` | start Redis and wait until healthy · stop it and delete its data |
 | `make lint` · `make lock` · `make clean` | ruff · re-resolve the lock file · remove caches |
+
+Each target runs one command, so you can skip make and run the line from the Makefile yourself, for example `uv run python -m vigil.run_stream` instead of `make stream` (`make setup` puts uv in `~/.local/bin` if it was missing).
 
 </details>
 

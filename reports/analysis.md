@@ -89,7 +89,7 @@ Between-account share = variance of the row's account mean / total variance.
 | 3 | heavy | 4 | 474 | 426 | 89.87% | 0.993 | 0.941 | 419 | 405 | 14 | 0.951 | 0.967 | 0.2917 |
 | 3 | normal | 107 | 11746 | 48 | 0.41% | 0.111 | 0.879 | 132 | 11 | 121 | 0.229 | 0.083 | 0.0103 |
 
-LR out-of-fold scores on the dev accounts; flags at the shipped threshold 0.2527.
+LR out-of-fold scores on the dev accounts; flags at the shipped threshold 0.2527. The threshold is itself one of seed 2's out-of-fold scores, so one seed-2 session sits within about 1e-14 of it; on another platform the last bit can move it across, and the seed-2 flag counts then differ by one.
 
 ## Malformed key fields
 

@@ -596,7 +596,9 @@ def render_md(r: dict[str, Any]) -> str:
             rows,
         )
         + f"\nLR out-of-fold scores on the dev accounts; flags at the shipped threshold "
-        f"{r['threshold']:.4f}.\n"
+        f"{r['threshold']:.4f}. The threshold is itself one of seed 2's out-of-fold scores, "
+        "so one seed-2 session sits within about 1e-14 of it; on another platform the last bit "
+        "can move it across, and the seed-2 flag counts then differ by one.\n"
     )
 
     mf = r["malformed_fields"]

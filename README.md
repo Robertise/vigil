@@ -10,6 +10,7 @@
 ![uv](https://img.shields.io/badge/env-uv-DE5FE9?logo=uv&logoColor=white)
 ![Redis](https://img.shields.io/badge/Redis_Streams-optional-DC382D?logo=redis&logoColor=white)
 ![pytest](https://img.shields.io/badge/tests-pytest-0A9EDC?logo=pytest&logoColor=white)
+[![CI](https://github.com/Robertise/vigil/actions/workflows/ci.yml/badge.svg)](https://github.com/Robertise/vigil/actions/workflows/ci.yml)
 
 <br>
 
@@ -38,7 +39,7 @@
 
 ## How to run
 
-You need a shell, `make`, `curl` and internet. I built and tested Vigil with **Python 3.11**. `make setup` installs [uv](https://docs.astral.sh/uv/) if it is missing, and uv fetches Python 3.11 and the packages pinned in `uv.lock`. Docker is only needed for the optional Redis path.
+You need a shell, `make`, `curl` and internet. I built and tested Vigil with **Python 3.11**. `make setup` installs [uv](https://docs.astral.sh/uv/) if it is missing, and uv fetches Python 3.11 and the packages pinned in `uv.lock`. Docker is only needed for the optional Redis path. On Windows, run the commands in WSL or Git Bash.
 
 On a minimal Debian or Ubuntu image (a fresh container, for example), install the tools first (prefix with `sudo` if you are not root):
 
@@ -50,6 +51,7 @@ apt-get update && apt-get install -y make curl git ca-certificates
 git clone https://github.com/Robertise/vigil.git && cd vigil
 make setup     # uv + Python 3.11 + pinned packages (about a minute)
 make stream    # producer → local log → worker over the whole stream file (about 10 s)
+make verify    # every session scored once, scores equal a one-shot batch run (a few seconds)
 ```
 
 What you should see (progress numbers vary a little between runs):
@@ -68,6 +70,8 @@ What you should see (progress numbers vary a little between runs):
 | `outputs/scored_sessions.csv` | one row per session: `risk_score`, `is_flagged`, `status` (`ok` / `degraded`), `issues`, `needs_review`, `latency_ms` |
 | `outputs/worker_metrics.jsonl` | a metrics line every 2 s: processed, flagged, lag, p50 / p95 latency |
 | `outputs/dead_letter.jsonl` | messages that could not be decoded, with a reason (not created on this file: every row decodes) |
+
+`make verify` prints six PASS lines (columns, complete, unique, no extra ids, dead letters, parity with batch scoring), lists the 8 degraded rows and ends with `verify: PASS (6/6 checks)`. For the Redis run: `VIGIL_OUTPUT_DIR=outputs/redis make verify`.
 
 <details>
 <summary><b>Redis Streams path (optional, needs Docker)</b></summary>
@@ -101,9 +105,11 @@ You should see the same final numbers as `make stream`, then `merge: 4430 rows f
 | `make check-data` | verify the two CSVs against `data/raw/SHA256SUMS` |
 | `make train` | retrain and rewrite `models/` and `reports/` (not needed: the model is committed) |
 | `make redis-up` · `make redis-down` | start Redis and wait until healthy · stop it and delete its data |
+| `make verify` | check `outputs/` after a run: every session once, scores equal batch scoring |
+| `make analysis` | data facts, performance by account group, malformed-field check → `reports/analysis.md` |
 | `make lint` · `make lock` · `make clean` | ruff · re-resolve the lock file · remove caches |
 
-Each target runs one command, so you can skip make and run the line from the Makefile yourself, for example `uv run python -m vigil.run_stream` instead of `make stream` (`make setup` puts uv in `~/.local/bin` if it was missing).
+Most targets run one command, so you can skip make and run the line from the Makefile yourself, for example `uv run python -m vigil.run_stream` instead of `make stream` (`make setup` puts uv in `~/.local/bin` if it was missing).
 
 </details>
 
@@ -163,12 +169,12 @@ Each row is one location check from the GeoComply SDK. `label = 1` marks a sessi
 | Raw column | What I did | Why |
 | :--- | :--- | :--- |
 | `sensor_payload` (JSON) | 16 features: which of 8 sensors reported, variance and sample statistics, motion variance | Suspicious sessions report fewer sensors with flatter readings. Removing the group costs 0.044 PR-AUC, worse in 15 of 15 folds |
-| `event_ts` | UTC hour and weekday as sin / cos, a weekend flag | Risk peaks between 20:00 and 06:00 UTC. No calendar date: new sessions always come after the training window |
+| `event_ts` | UTC hour and weekday as sin / cos, a weekend flag | Kept, but it carries little. Night sessions (20:00–06:00 UTC) are positive more often only because the heavy accounts are active at night; inside each account group the gap disappears. Removing the timestamp features moves PR-AUC by +0.007, within fold noise. No calendar date: new sessions always come after the training window |
 | `granted_permissions` | a flag per permission, counts, "any location", a sensitive count | Suspicious sessions tend to grant more permissions (the count alone has ROC-AUC 0.65) |
 | `client_ua` | three formats parsed; the format kept; OS and build cross-checked as issues | The app version is constant inside every account, so it is an account ID in disguise. I dropped it ([Amendment 1](reports/model_report.md#amendment-1)) |
 | numeric columns | range checks; `"N/A"` or `"-"` → NaN plus an issue code; log of 4 heavy-tailed columns | `handshake_ms` has a median of 58 ms for normal sessions and 221 ms for suspicious ones |
 
-<sub>Every parser works on one record and never raises, and training and the stream run the same code. <code>noise_a/b/c</code> stay out: adding them did not raise PR-AUC by the 0.01 I required up front (it fell slightly).</sub>
+<sub>Every parser works on one record and never raises, and training and the stream run the same code. <code>noise_a/b/c</code> stay out: adding them did not raise PR-AUC by the 0.01 I required up front (it fell slightly). Data facts behind this table: [`reports/analysis.md`](reports/analysis.md) (`make analysis`).</sub>
 
 <br>
 
@@ -183,15 +189,20 @@ Each row is one location check from the GeoComply SDK. `label = 1` marks a sessi
 | **Logistic regression, grouped CV** (shipped) | **0.78 ± 0.28** | 0.76 | 0.68 | ≤ 1% |
 | Logistic regression on the lockbox | **0.93** | 0.85 | 0.90 | 0.6% |
 
-<sub>Grouped CV: 15 folds (5 folds × 3 seeds) on 111 accounts; recall and precision at each fold's 1% FPR threshold. Lockbox: 29 accounts at the shipped threshold 0.253. Nothing was tuned. I fixed the rule in advance: logistic regression unless boosting wins by 0.02 in at least 12 of 15 folds (it won 7).</sub>
+<sub>Grouped CV: 15 folds (5 folds × 3 seeds) on 111 accounts; recall and precision at each fold's 1% FPR threshold. Lockbox: 29 accounts at the shipped threshold 0.253. Nothing was tuned. I fixed the rule in advance: logistic regression unless boosting wins by 0.02 in at least 12 of 15 folds (it won 7). The 0.91 at the top pools each seed's out-of-fold scores (0.90–0.91 over the 3 seeds); the per-fold mean is lower because three folds hold no heavy account.</sub>
 
-**What I expect on new accounts:** PR-AUC around 0.9 and about 85% recall at 1% false positives, with a wide range. An account bootstrap puts PR-AUC between 0.62 and 0.96 (95%).
+**What I expect on new accounts** (out-of-fold, by account group, [`reports/analysis.md`](reports/analysis.md)):
+
+- **Accounts that behave like the six heavy ones:** PR-AUC about 0.99, about 95% of their suspicious sessions flagged.
+- **A stray suspicious session in an ordinary account** (0.4% of those sessions): PR-AUC 0.11–0.14; at the threshold about 20% are caught and fewer than 1 in 10 of these alerts is right.
+- **Overall:** it depends on the mix of the two. An account bootstrap puts PR-AUC between 0.62 and 0.96 (95%).
 
 **What I am least confident about**
 
-- **Six accounts carry the signal:** They hold 583 of the 646 positives. A fold that gets none of them scores 0.17–0.34, so my numbers mostly describe these six.
-- **The stream drifts:** Median `sensor_consistency` drops from 0.85 to 0.76, 30 app versions never appear in training, and 5.6% of stream sessions are flagged against a 4.2% base rate. Without labels I cannot tell more fraud from a shifted model.
-- **A broken key field lowers the score:** When `handshake_ms` arrives as `"N/A"`, the imputer fills a typical value and only 70% of flagged sessions stay flagged. Such rows get `needs_review = 1` instead of a trusted low score.
+- **Six accounts carry the signal:** They hold 583 of the 646 positives; the other 63 are spread thin over ordinary accounts. A fold that gets none of the six scores 0.17–0.34, so my headline numbers mostly describe them.
+- **The stream drifts:** 5.6% of stream sessions are flagged against a 4.2% base rate, but 206 of the 249 flags sit in two accounts; the other 38 accounts are flagged at 1.0%, the false-positive rate the threshold targets. Median `sensor_consistency` still drops from 0.85 to 0.76 and 30 app versions are new, so without labels I cannot rule out drift.
+- **A broken key field lowers the score:** When `handshake_ms` arrives as `"N/A"`, the imputer fills a typical value and only 70% of flagged sessions stay flagged. Every session that loses its flag this way gets `needs_review = 1` instead of a trusted low score.
+- **No account history:** Comparing a session with the same account's earlier sessions is the first thing I would try for stray cases in ordinary accounts. It needs per-account state, so the stream would be partitioned by `account_id`.
 - **I opened the lockbox twice** (model v1.0, then v1.1), so 0.93 is a second look, not a clean holdout.
 
 <details>
@@ -205,7 +216,7 @@ Each row is one location check from the GeoComply SDK. `label = 1` marks a sessi
 - **Shipped model:** The same pipeline refit on all 140 accounts, behind five behaviour gates (all pass).
 - **Largest coefficients:** `sensor_consistency` −1.56, `log_handshake_ms` +1.47, sensor variance −1.17, `retry_count` +1.10.
 
-All tables: [`reports/model_report.md`](reports/model_report.md), rewritten by `make train` (deterministic).
+All tables: [`reports/model_report.md`](reports/model_report.md), rewritten by `make train` (deterministic). Data facts, results by account group and the malformed-field check: [`reports/analysis.md`](reports/analysis.md), from `make analysis` (no retraining; the lockbox is not used).
 
 </details>
 
@@ -322,9 +333,11 @@ src/vigil/
   worker.py           scores micro-batches: write → fsync → ack
   run_stream.py       starts the worker(s) and the producer, merges Redis parts
   merge_outputs.py    merges per-worker parts
+  verify.py           checks a run's output: completeness and parity with batch scoring
+  analysis.py         data facts, results by account group, malformed-field check
   demo_failures*.py   failure scenarios with a PASS / FAIL table
 models/               committed artifact and its metadata
-reports/              model_report.md and metrics.json (from make train)
+reports/              model_report.md and metrics.json (make train), analysis.md and .json (make analysis)
 data/raw/             the two CSVs and SHA256SUMS
 tests/                pytest; Redis tests skip when Redis is not running
 docs/assets/          the diagrams in this README

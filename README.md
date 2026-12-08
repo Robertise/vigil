@@ -1,228 +1,336 @@
-# Vigil — Streaming Session Risk Scorer
+<div align="center">
 
-Vigil trains a model that flags suspicious sessions and scores a replayed stream of sessions in real time.
+# Vigil
+
+**A streaming risk scorer for location-check sessions.**<br>
+**It scores every session as it arrives, keeps going on bad input, and loses nothing when a worker dies.**
+
+![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
+![scikit-learn](https://img.shields.io/badge/scikit--learn-1.9-F7931E?logo=scikitlearn&logoColor=white)
+![uv](https://img.shields.io/badge/env-uv-DE5FE9?logo=uv&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis_Streams-optional-DC382D?logo=redis&logoColor=white)
+![pytest](https://img.shields.io/badge/tests-pytest-0A9EDC?logo=pytest&logoColor=white)
+
+<br>
+
+<img src="docs/assets/hero.svg" width="900" alt="Sessions flow from the CSV through the producer and the transport to the scoring worker, which writes one scored row per session">
+
+<br><br>
+
+<table>
+<tr>
+<td align="center" width="25%"><h2>0.91</h2>PR-AUC<br><sub>out-of-fold, on unseen accounts</sub></td>
+<td align="center" width="25%"><h2>85.5%</h2>recall at 0.6% FPR<br><sub>29 held-out accounts</sub></td>
+<td align="center" width="25%"><h2>4,430 / 4,430</h2>sessions scored<br><sub>8 malformed, 0 lost, 0 duplicated</sub></td>
+<td align="center" width="25%"><h2>2</h2>transports<br><sub>local file log · Redis Streams</sub></td>
+</tr>
+</table>
+
+[How to run](#how-to-run) · [The model](#the-model) · [The pipeline](#the-pipeline)
+
+</div>
+
+<br>
+
+---
+
+<br>
 
 ## How to run
 
-**Prerequisites:** a POSIX shell (Linux, macOS, or WSL / Git Bash on Windows), `make`, `curl`,
-and an internet connection. Nothing else needs to be installed beforehand.
-
-**Runtime:** Python 3.11, managed by [uv](https://docs.astral.sh/uv/). `make setup` installs uv
-if it is missing and uv downloads Python 3.11 itself if needed. Dependencies are pinned in
-`uv.lock` (`requirements.txt` is a pinned export for pip-only setups).
-
-From a fresh checkout:
+You need a shell, `make`, `curl` and internet. I built and tested Vigil with **Python 3.11**. `make setup` installs [uv](https://docs.astral.sh/uv/) if it is missing, and uv fetches Python 3.11 and the packages pinned in `uv.lock`. Docker is only needed for the optional Redis path.
 
 ```sh
-make setup        # install uv if needed, create .venv with Python 3.11 from uv.lock
-make check-data   # verify data/raw/*.csv against data/raw/SHA256SUMS
-make test         # run the test suite
+git clone https://github.com/Robertise/vigil.git && cd vigil
+make setup     # uv + Python 3.11 + pinned packages (about a minute)
+make stream    # producer → local log → worker over the whole stream file (about 10 s)
 ```
 
-Run `make` with no arguments to list every target.
+What you should see (progress numbers vary a little between runs):
 
-**pip-only fallback** (if you cannot use uv; needs Python 3.11 installed):
+```text
+[worker] ready: model 1.1.0 (threshold 0.2527), batch 64, wait 200 ms, output outputs
+[producer] start: 4430 rows from data/raw/stream_sessions.csv -> outputs/stream/log.jsonl (500 msg/s)
+[worker] metrics: processed 896, ok 895, degraded 1, ..., lag 14, latency p50 93 ms p95 150 ms
+[producer] done: published 4430, dead-lettered 0, 8.9 s (end-of-stream marker written)
+[worker] final: processed 4430, ok 4422, degraded 8, rejected 0, ..., flagged 249 (rate 0.0562), needs_review 6, lag 0
+[worker] end of stream reached; every message before it is acked
+```
+
+| File | What is in it |
+| :--- | :--- |
+| `outputs/scored_sessions.csv` | one row per session: `risk_score`, `is_flagged`, `status` (`ok` / `degraded`), `issues`, `needs_review`, `latency_ms` |
+| `outputs/worker_metrics.jsonl` | a metrics line every 2 s: processed, flagged, lag, p50 / p95 latency |
+| `outputs/dead_letter.jsonl` | messages that could not be decoded, with a reason (not created on this file: every row decodes) |
+
+<details>
+<summary><b>Redis Streams path (optional, needs Docker)</b></summary>
+<br>
+
+Docker with Compose v2 is the one prerequisite I cannot install for you ([Docker Desktop](https://docs.docker.com/get-docker/) on Windows and macOS, Docker Engine on Linux). Check it with `docker compose version`. Then:
 
 ```sh
-python3.11 -m venv .venv
-. .venv/bin/activate
-pip install -r requirements.txt
-pip install --no-deps -e .
+make stream-redis             # starts Redis 8.12 in Docker, same pipeline over a Redis Stream → outputs/redis/
+make stream-redis WORKERS=3   # three workers in one consumer group, their parts merged at the end
+make redis-down               # stop Redis and delete its data
 ```
 
-Configuration (environment variables; relative paths resolve against the repo root):
+You should see the same final numbers as `make stream`, then `merge: 4430 rows from 3 workers (...)`. Only Redis runs in Docker; Python still runs on the host through uv. On WSL without Docker Desktop's WSL integration, add `DOCKER=docker.exe` to each command.
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `VIGIL_DATA_DIR` | `data/raw` | Directory holding `sessions_train.csv` and `stream_sessions.csv` |
+</details>
+
+<details>
+<summary><b>All make targets</b></summary>
+<br>
+
+| Target | What it does |
+| :--- | :--- |
+| `make setup` | install uv if missing, create `.venv` with Python 3.11 from `uv.lock` |
+| `make stream` | run the pipeline on the local transport |
+| `make stream-redis` | the same over Redis Streams (starts Redis first); `WORKERS=3` for three workers |
+| `make score-batch` | score the whole file in one call (the parity reference) → `outputs/batch_scores.csv` |
+| `make demo-failures` | four failure scenarios in temp dirs, prints a PASS / FAIL table |
+| `make demo-failures-redis` | six Redis failure scenarios (crash, dead consumer, poison message, Redis down, split, worker death) |
+| `make test` · `make test-redis` | the test suite (Redis tests skip when Redis is not running) · the Redis tests |
+| `make check-data` | verify the two CSVs against `data/raw/SHA256SUMS` |
+| `make train` | retrain and rewrite `models/` and `reports/` (not needed: the model is committed) |
+| `make redis-up` · `make redis-down` | start Redis and wait until healthy · stop it and delete its data |
+| `make lint` · `make lock` · `make clean` | ruff · re-resolve the lock file · remove caches |
+
+</details>
+
+<details>
+<summary><b>Configuration</b></summary>
+<br>
+
+Everything has a default. Relative paths resolve against the repo root, and an invalid value stops the command with one error line and exit code 2.
+
+| Variable | Default | Meaning |
+| :--- | :--- | :--- |
+| `VIGIL_DATA_DIR` | `data/raw` | folder with the two CSVs |
+| `VIGIL_MODEL_PATH` | `models/model.joblib` | artifact; `model_meta.json` is read from the same folder |
+| `VIGIL_OUTPUT_DIR` | `outputs` | all runtime files |
+| `VIGIL_TRANSPORT` | `local` | `local` or `redis` |
+| `VIGIL_RATE` | `500` | producer messages per second; `0` = unlimited |
+| `VIGIL_BATCH_SIZE` · `VIGIL_BATCH_WAIT_MS` | `64` · `200` | micro-batch size and the longest wait to fill one |
+| `VIGIL_WORKERS` | `1` | workers started by `run_stream` (more than 1 needs `redis`) |
+| `REDIS_URL` | `redis://localhost:6379/0` | `redis://` or `rediss://`; logs never show the password |
+| `VIGIL_STREAM_KEY` · `VIGIL_GROUP` · `VIGIL_CONSUMER` | `vigil:sessions` · `vigil-workers` · `worker-1` | stream, consumer group, consumer name |
+| `VIGIL_CLAIM_IDLE_MS` | `30000` | pending entries idle this long are claimed from a dead consumer |
+| `VIGIL_MAX_DELIVERIES` | `5` | a message is processed at most this many times, then dead-lettered |
+| `VIGIL_REDIS_RETRY_S` | `30` | how long to retry a lost Redis connection before exiting |
+| `VIGIL_WORKER_DELAY_MS`, `VIGIL_CRASH_AFTER`, `VIGIL_CRASH_CONSUMER` | unset | test hooks for the failure demos |
+
+</details>
+
+<details>
+<summary><b>Without uv (plain pip)</b></summary>
+<br>
+
+Needs Python 3.11 already installed. `requirements.txt` is a pinned export of `uv.lock`.
+
+```sh
+python3.11 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt && pip install --no-deps -e .
+python -m vigil.run_stream            # same as make stream
+pip install redis==8.2.0              # only for the Redis path
+```
+
+</details>
+
+<br>
+
+---
+
+<br>
 
 ## The model
 
-### Feature engineering
+Each row is one location check from the GeoComply SDK. `label = 1` marks a session later confirmed as suspicious: 646 of 15,368 (4.2%). The stream comes from 40 accounts that never appear in training, so I measure everything on accounts the model has not seen.
 
-All features come from one function, `vigil.features.featurize_record`. It works on one
-record at a time and learns nothing from the data, so training and the stream run exactly the
-same code. Imputation, scaling and one-hot encoding are learned later, inside each CV fold.
-A bad value becomes NaN plus an issue code (e.g. `bad_json:sensor_payload`). It never raises.
+<p align="center"><img src="docs/assets/features.svg" width="900" alt="One raw record: four messy columns parsed into feature groups, then a logistic regression"></p>
 
-- **`sensor_payload`** (JSON): which of the 8 known sensors reported (`has_*`, `n_sensors`), plus
-  variance, sample-count and |mean| aggregates across sensors and a motion-only variance.
-- **`event_ts`**: cyclic UTC hour and day of week (sin/cos) and a weekend flag. The absolute
-  date is left out on purpose: in production the model scores sessions that occur after the
-  training window, so it must not learn calendar position.
-- **`granted_permissions`**: one 0/1 flag per known permission, a total count, an unknown count,
-  "any location" and a count of sensitive permissions (sms, contacts, accounts, phone.state).
-- **`client_ua`**: three inconsistent formats are normalised with anchored regexes into format,
-  major/minor/patch and a major-version category. Its OS/build is only checked against the columns.
-- **`handshake_ms`, `session_duration_s`, `scan_duration_ms`, `step_ratio`**: validated, kept raw
-  and log-transformed (heavy right tails). Task 03 decides which version the model uses.
-- **Other numeric columns**: validated against plausible ranges (ratios in [0, 1], counts ≥ 0).
-  Missing `sensor_consistency` / `battery_level` is expected and left as NaN.
-- **`hour_of_day`**: cyclic sin/cos. It does not match the UTC hour of `event_ts`, so it is
-  encoded on its own.
-- **`connection_type`, `os_family`, `app_build_channel`**: lowercased strings. Unknown values
-  become `other`.
-- **`session_id`, `account_id`, `noise_a/b/c`**: not used as features (`schema.DROPPED_COLUMNS`
-  gives the reasons). `account_id` is the grouping key for CV.
+<br>
 
-### Evaluation
+| Raw column | What I did | Why |
+| :--- | :--- | :--- |
+| `sensor_payload` (JSON) | 16 features: which of 8 sensors reported, variance and sample statistics, motion variance | Suspicious sessions report fewer sensors with flatter readings. Removing the group costs 0.044 PR-AUC, worse in 15 of 15 folds |
+| `event_ts` | UTC hour and weekday as sin / cos, a weekend flag | Risk peaks between 20:00 and 06:00 UTC. No calendar date: new sessions always come after the training window |
+| `granted_permissions` | a flag per permission, counts, "any location", a sensitive count | Suspicious sessions tend to grant more permissions (the count alone has ROC-AUC 0.65) |
+| `client_ua` | three formats parsed; the format kept; OS and build cross-checked as issues | The app version is constant inside every account, so it is an account ID in disguise. I dropped it ([Amendment 1](reports/model_report.md#amendment-1)) |
+| numeric columns | range checks; `"N/A"` or `"-"` → NaN plus an issue code; log of 4 heavy-tailed columns | `handshake_ms` has a median of 58 ms for normal sessions and 221 ms for suspicious ones |
 
-Full tables: [`reports/model_report.md`](reports/model_report.md). They are regenerated by
-`make train`, which is deterministic.
+<sub>Every parser works on one record and never raises, and training and the stream run the same code. <code>noise_a/b/c</code> stay out: adding them did not raise PR-AUC by the 0.01 I required up front (it fell slightly).</sub>
 
-- **Split by account, not by row.** Positives cluster in a few accounts: 6 "heavy" accounts
-  hold 583 of the 646 positives, and stream accounts never appear in training. A random row
-  split scores PR-AUC 0.93; grouped CV scores 0.77. That gap is account leakage.
-- **Lockbox, then repeated grouped CV.** 29 of the 140 accounts (2 of them heavy) are held out
-  and scored once at the end. The rest goes through `StratifiedGroupKFold` (5 folds × seeds
-  1–3 = 15 folds), because with ~1 heavy account per test fold a single split is mostly luck.
-- **Metrics.** PR-AUC (positives are 4%, so ROC-AUC flatters) and recall at 1% FPR. The
-  threshold is the lowest score with out-of-fold FPR ≤ 1% (median over the 3 seeds). An
-  FPR-based threshold doesn't depend on prevalence, so it fixes the false-alarm budget even if
-  the share of suspicious sessions changes.
-- **Selection rule (fixed in advance).** Logistic regression unless gradient boosting wins by
-  ≥ 0.02 mean PR-AUC *and* in ≥ 12 of 15 folds. The fixed rule (consistency < 0.5 or handshake
-  > 150 ms) is the floor. No hyperparameters were tuned.
+<br>
 
-| | PR-AUC | recall @ 1% FPR |
-|---|---|---|
-| Rule baseline (CV) | 0.185 ± 0.116 | 0.000 (its own operating point: recall 0.83 at FPR 0.15) |
-| **Logistic regression (CV, selected)** | **0.765 ± 0.284** | 0.727 ± 0.257 |
-| Gradient boosting (CV) | 0.730 ± 0.286 | 0.681 ± 0.268 |
-| Logistic regression, lockbox (shipped threshold 0.2955) | 0.916 | 0.820 at FPR 0.004, precision 0.92 |
+<p align="center"><img src="docs/assets/evaluation.svg" width="900" alt="140 accounts split into a 29-account lockbox and 5 grouped folds over 3 seeds, with the PR-AUC of every test fold"></p>
 
-Account-bootstrap 95% CI for PR-AUC (seed-1 out-of-fold): 0.55–0.95. The large fold-to-fold
-spread comes from which heavy accounts land in the test fold.
+<br>
 
-**Ship rule.** The shipped artifact is the selected pipeline refit on all accounts, with its
-parameters frozen. It is replaced by the dev-accounts fit only if a behaviour gate fails. The
-gates: the learning curve doesn't drop from 75% to 100% of accounts, dev and final scores
-agree on the lockbox (Spearman ≥ 0.95), in-sample FPR at the threshold is ≤ 1.5%, stream flag
-rates differ by ≤ 2 points, and the 10 largest numeric coefficients keep their sign in ≥ 14 of
-15 fold models. One-hot levels are left out of that last gate.
+| | PR-AUC | Recall | Precision | FPR |
+| :--- | :---: | :---: | :---: | :---: |
+| Rule baseline (consistency < 0.5 or handshake > 150 ms) | 0.19 | 0.83 | 0.19 | 14.9% |
+| Gradient boosting, grouped CV | 0.77 ± 0.30 | 0.75 | 0.67 | ≤ 1% |
+| **Logistic regression, grouped CV** (shipped) | **0.78 ± 0.28** | 0.76 | 0.68 | ≤ 1% |
+| Logistic regression on the lockbox | **0.93** | 0.85 | 0.90 | 0.6% |
 
-**Amendment 1 (2026-12-07, v1.1).** A feature that is constant within every training account
-but varies across accounts is excluded, because it can only identify accounts. Every account
-reports exactly one app version, in both files, so `ua_major/minor/patch`, `ua_version_num` and
-`ua_major_cat` are dropped. `ua_format` and the UA consistency checks stay. The v1.0 evidence
-agreed: removing the UA features raised PR-AUC, and the only failed refit check was the sign of
-`ua_major_cat_4`. `make train` re-derives the list and stops if it changes. Caveat: the lockbox
-was first opened under v1.0, so the v1.1 lockbox number is a second look, not a clean holdout.
+<sub>Grouped CV: 15 folds (5 folds × 3 seeds) on 111 accounts; recall and precision at each fold's 1% FPR threshold. Lockbox: 29 accounts at the shipped threshold 0.253. Nothing was tuned. I fixed the rule in advance: logistic regression unless boosting wins by 0.02 in at least 12 of 15 folds (it won 7).</sub>
+
+**What I expect on new accounts:** PR-AUC around 0.9 and about 85% recall at 1% false positives, with a wide range. An account bootstrap puts PR-AUC between 0.62 and 0.96 (95%).
+
+**What I am least confident about**
+
+- **Six accounts carry the signal:** They hold 583 of the 646 positives. A fold that gets none of them scores 0.17–0.34, so my numbers mostly describe these six.
+- **The stream drifts:** Median `sensor_consistency` drops from 0.85 to 0.76, 30 app versions never appear in training, and 5.6% of stream sessions are flagged against a 4.2% base rate. Without labels I cannot tell more fraud from a shifted model.
+- **A broken key field lowers the score:** When `handshake_ms` arrives as `"N/A"`, the imputer fills a typical value and only 70% of flagged sessions stay flagged. Such rows get `needs_review = 1` instead of a trusted low score.
+- **I opened the lockbox twice** (model v1.0, then v1.1), so 0.93 is a second look, not a clean holdout.
+
+<details>
+<summary><b>Evaluation details</b></summary>
+<br>
+
+- **Metrics:** At 4.2% positives accuracy says nothing and ROC-AUC flatters, so I use PR-AUC and recall at a fixed false-positive rate.
+- **Threshold:** The lowest score with at most 1% FPR on out-of-fold scores: 0.228, 0.253 and 0.304 for the 3 seeds, median 0.253 shipped. A threshold set by FPR does not depend on how common fraud is in the stream.
+- **Leak check:** A random row split scores 0.92 against 0.78 for the grouped split. A temporal plus grouped split scores 0.75 against 0.77.
+- **Learning curve:** 0.75, 0.77 and 0.77 with 50%, 75% and 100% of the training accounts.
+- **Shipped model:** The same pipeline refit on all 140 accounts, behind five behaviour gates (all pass).
+- **Largest coefficients:** `sensor_consistency` −1.56, `log_handshake_ms` +1.47, sensor variance −1.17, `retry_count` +1.10.
+
+All tables: [`reports/model_report.md`](reports/model_report.md), rewritten by `make train` (deterministic).
+
+</details>
+
+<br>
+
+---
+
+<br>
 
 ## The pipeline
 
-### Running the pipeline (draft)
+<p align="center"><img src="docs/assets/architecture.svg" width="900" alt="Producer, a transport that is either a local log or a Redis stream, the scoring worker with the model artifact, and its three output files"></p>
 
-```sh
-make stream          # producer -> local log -> worker over the whole stream file; writes outputs/
-make score-batch     # score the whole file in one call (parity reference); outputs/batch_scores.csv
-make demo-failures   # four failure scenarios in temp dirs, prints PASS/FAIL per scenario
+<br>
+
+**Why this design**
+
+- **A file log by default, Redis when you want a broker:** The default needs nothing beyond Python, so it runs wherever `make` runs. Both transports implement one interface (publish, consume, ack, lag), so the producer and the worker never know which one they use.
+- **One scoring path:** The model artifact contains the feature code, so the worker has none of its own. Stream scores match batch scores to 1e-12, and a test checks it.
+- **At-least-once delivery with an idempotent output**, not exactly-once. A batch is acked only after its rows are fsynced, and the worker skips session IDs it has already written. Easy to reason about, and easy to prove by killing the worker.
+- **What I gave up:** Throughput: one producer writes one message at a time, about 2,100 rows/s unpaced on a 2-CPU machine (Redis, one worker). Batching also adds up to 200 ms of latency (p50 ≈ 95 ms at 500 rows/s).
+
+**From training to the running pipeline:** `make train` writes `models/model.joblib` and `model_meta.json` (sha256, library versions, threshold, feature list), and both are committed. The worker refuses to start unless seven checks pass: both files exist, the sha256 matches **before unpickling**, scikit-learn major.minor matches, the file loads, the feature list matches, the threshold is in (0, 1), and a canary record scores.
+
+<br>
+
+<p align="center"><img src="docs/assets/failure.svg" width="900" alt="A batch goes through consume, score, write and fsync, dead letters and ack; the worker is killed before the ack, the batch is delivered again and written rows are skipped"></p>
+
+<br>
+
+| What goes wrong | What happens | Shown by |
+| :--- | :--- | :--- |
+| Malformed record (8 in the file) | scored anyway: `status = degraded` plus an issue code such as `bad_json:sensor_payload` | `make test` |
+| A message that is not even JSON | written to `dead_letter.jsonl` with a reason; the worker carries on | `make demo-failures` (1) |
+| Model missing, corrupt or built with another scikit-learn | exit 2 with a clear message, before any output exists | `make demo-failures` (2) |
+| Consumer falls behind | messages wait in the log or stream, lag is logged every 2 s, batches stay at 64 | `make demo-failures` (3) |
+| Worker crashes | the unacked batch comes back; rows already written are skipped | `make demo-failures` (4) |
+| Redis down or restarted | exit 2 if it is down at start; mid-run it reconnects for up to 30 s, then exits 3, and a restart resumes from the pending list | `make demo-failures-redis` (R5), a manual restart test |
+| One message kills the worker every time | after 5 deliveries it goes to the dead-letter file | `make demo-failures-redis` |
+
+<details>
+<summary><b>Several workers on Redis</b></summary>
+<br>
+
+<p align="center"><img src="docs/assets/redis_group.svg" width="900" alt="Three workers in one consumer group; worker-2 dies and worker-1 claims its unacked entries; a merge keeps one row per session"></p>
+
+- `make stream-redis WORKERS=3` starts `worker-1` to `worker-3` in one consumer group. Redis gives each entry to exactly one of them.
+- Each worker writes its own part under `outputs/redis/workers/worker-k/`. One writer per file means no locks, and each part keeps the write → fsync → ack order.
+- When a worker dies, the others claim its pending entries after `VIGIL_CLAIM_IDLE_MS` and finish the stream. `run_stream` prints a warning and still exits 0.
+- The merge keeps one row per `session_id` in stream-file order. A duplicate from a claimed batch must match, with `risk_score` equal to 1e-12, because re-scoring a row inside a different batch can change its last bit.
+- With `VIGIL_RATE=0` on a 2-CPU machine: 2,110 rows/s with one worker, 2,587 with three. The single producer is the limit.
+- To merge again by hand: `VIGIL_OUTPUT_DIR=outputs/redis uv run python -m vigil.merge_outputs`
+
+</details>
+
+<details>
+<summary><b>At 100× the volume</b></summary>
+<br>
+
+- **Kafka or Redpanda, partitioned by `account_id`.** Order holds within an account and workers scale with partitions. My local log is the one-partition version of the same idea: a cumulative offset per partition.
+- **A batching producer** (pipelined `XADD`, Kafka batches) instead of one write per message.
+- **An idempotent store** (upsert keyed by `session_id`) instead of CSV parts and a merge.
+- **Featurize once:** Today the worker featurizes twice: inside the model, and again for the issue codes.
+- **A schema registry**, so producers and workers agree on the message fields.
+
+</details>
+
+<details>
+<summary><b>Before production</b></summary>
+<br>
+
+- **A model registry with signed artifacts:** Today the sha256 sits next to the model, so it catches corruption but not tampering.
+- **An automated loop with human-in-the-loop at two points:** Retraining, evaluation, shadow scoring, drift checks and rollback run as a scheduled pipeline.
+  - **Labels:** Analysts review a prioritised queue of flagged and `needs_review` sessions; confirmed cases come back days or weeks later (I assume from analyst review and operator reports). A small random sample of unflagged sessions is reviewed too, or recall can never be measured.
+  - **Promotion:** A challenger trained on old and new labels scores in shadow next to the champion. It is compared only once the new labels hold enough positives from enough different accounts (positives here cluster in a few accounts), must beat the champion by a margin fixed in advance at a false-positive rate no worse, and a person signs off. The old champion stays as the rollback.
+- **Drift monitoring** (PSI on key features, issue rate, flag rate) with alerts, and a retraining cadence.
+- **A real source** instead of the CSV replay, TLS and ACLs for Redis (`rediss://`), metrics in Prometheus instead of a JSONL file.
+- **Bounded memory:** The worker keeps every seen session ID and latency in RAM: fine for 4,430 sessions, not for months of traffic.
+- **A decision layer** on top of `is_flagged` and `needs_review` (allow, block, review) that prices each kind of error.
+
+</details>
+
+<br>
+
+---
+
+<br>
+
+<details>
+<summary><b>Assumptions</b></summary>
+<br>
+
+- `event_ts` is UTC, as the brief says. A timestamp without an offset is read as UTC.
+- `hour_of_day` matches the UTC hour of `event_ts` in only 4% of rows, so it is probably the device's local hour. I encode both and never reconcile them.
+- A malformed session should still get a score rather than be dropped. Dropping it would let a spoofer hide by sending broken fields.
+- The stream's fraud rate is unknown, so the threshold is set by false-positive rate (1%), which does not depend on it.
+- Scores go to a CSV file rather than a database: easy to open, diff and hand back.
+
+</details>
+
+<details>
+<summary><b>Repository layout</b></summary>
+<br>
+
+```
+src/vigil/
+  features.py         per-record feature engineering, shared by training and the stream
+  model.py            pipelines: raw strings → probability
+  train.py            evaluation protocol; writes models/ and reports/
+  scoring.py          verify and load the artifact, score a batch
+  transport.py        transport interface and the local file log
+  transport_redis.py  Redis Streams transport
+  producer.py         replays the CSV
+  worker.py           scores micro-batches: write → fsync → ack
+  run_stream.py       starts the worker(s) and the producer, merges Redis parts
+  merge_outputs.py    merges per-worker parts
+  demo_failures*.py   failure scenarios with a PASS / FAIL table
+models/               committed artifact and its metadata
+reports/              model_report.md and metrics.json (from make train)
+data/raw/             the two CSVs and SHA256SUMS
+tests/                pytest; Redis tests skip when Redis is not running
+docs/assets/          the diagrams in this README
+compose.yaml          Redis for the optional path
 ```
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `VIGIL_MODEL_PATH` | `models/model.joblib` | artifact; `model_meta.json` is read from the same directory |
-| `VIGIL_OUTPUT_DIR` | `outputs` | all runtime files (below) |
-| `VIGIL_TRANSPORT` | `local` | message transport: `local` or `redis` (see below) |
-| `VIGIL_RATE` | `500` | producer messages per second; `0` = unlimited |
-| `VIGIL_BATCH_SIZE` | `64` | max messages per worker micro-batch |
-| `VIGIL_BATCH_WAIT_MS` | `200` | max wait to fill a batch before scoring what is there |
-| `VIGIL_WORKER_DELAY_MS` | `0` | artificial per-message worker delay (slow-consumer demo only) |
-| `VIGIL_CRASH_AFTER` | unset | **test hook**: the worker exits with code 137 after writing the batch containing its N-th message, before acking it |
-| `VIGIL_WORKERS` | `1` | workers `run_stream` starts; more than 1 needs `VIGIL_TRANSPORT=redis` |
-| `VIGIL_CRASH_CONSUMER` | unset | **test hook** (read by `run_stream` only): give `VIGIL_CRASH_AFTER` to this consumer only |
+</details>
 
-An invalid value (e.g. `VIGIL_RATE=abc`) stops the command with one error line and exit code 2.
+<details>
+<summary><b>How I used AI tools</b></summary>
+<br>
 
-Output files under `VIGIL_OUTPUT_DIR`: `stream/log.jsonl` (the message log),
-`stream/checkpoint.json` (the worker's acked position), `scored_sessions.csv` (one row per
-session), `dead_letter.jsonl` (messages the worker rejected), `producer_dead_letter.jsonl` (rows
-the producer could not publish), `worker_metrics.jsonl` (a metrics line every 2 s and at the
-end), `batch_scores.csv` (from `make score-batch`).
+The brief allows AI tools, and I used them. Claude helped me reason through the design, wrote the task prompts, reviewed every change against the real diff and outputs, and drafted this README and its diagrams. Claude Code implemented the prompts. I made the decisions (the split, the metrics, the amendment, the transports) and checked each result before committing it: independent recomputation of the metrics, parity checks, and kill tests. The commit history shows the order of the work.
 
-**Delivery semantics.** Delivery is at-least-once: the worker acks a batch only after its rows
-are written and fsynced, so after a crash the un-acked batch is delivered again. The output is
-idempotent by `session_id`: on restart the worker reloads the ids already in
-`scored_sessions.csv` and skips them (rejected messages are recognised by offset), so a crash
-and restart lose nothing and write nothing twice.
+</details>
 
-#### Redis transport (optional, needs Docker)
-
-The same producer and worker can run over Redis Streams with a consumer group. Only Redis runs
-in Docker; Python still runs on the host through uv. The default `local` path never needs Docker
-or the `redis` package.
-
-Prerequisites: Docker with Compose v2 (`docker compose version`). On WSL without Docker Desktop's
-WSL integration, pass the Windows CLI: `make redis-up DOCKER=docker.exe` (and likewise for the
-targets below).
-
-```sh
-make redis-up             # start Redis 8 (compose.yaml, 127.0.0.1:6379) and wait until healthy
-make stream-redis         # producer -> Redis stream -> worker over the whole file; writes outputs/redis/
-make stream-redis WORKERS=3   # the same with 3 workers in one consumer group, parts merged at the end
-make test-redis           # Redis tests (pytest -m redis); starts Redis first
-make demo-failures-redis  # crash + restart, dead consumer, poison entry, Redis down: PASS/FAIL table
-make redis-down           # stop Redis and delete its data
-```
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `REDIS_URL` | `redis://localhost:6379/0` | `redis://` or `rediss://` URL; logs show only `host:port/db` |
-| `VIGIL_STREAM_KEY` | `vigil:sessions` | stream key; the end-of-stream marker key is `<key>:eos` |
-| `VIGIL_GROUP` | `vigil-workers` | consumer group |
-| `VIGIL_CONSUMER` | `worker-1` | consumer name; keep it stable so a restart replays its own pending entries |
-| `VIGIL_CLAIM_IDLE_MS` | `30000` | pending entries idle this long are claimed from other consumers |
-| `VIGIL_MAX_DELIVERIES` | `5` | an entry is processed at most this many times; a later delivery is dead-lettered |
-| `VIGIL_REDIS_RETRY_S` | `30` | total time budget for reconnect retries before giving up |
-
-Outputs go to `outputs/redis/`. There is no `stream/` folder because the stream lives in Redis.
-Each worker k writes its own part to `outputs/redis/workers/worker-k/`:
-`scored_sessions.csv`, `dead_letter.jsonl` and `worker_metrics.jsonl`. This holds for one worker
-too. At the end `run_stream` merges the parts into `outputs/redis/scored_sessions.csv` and
-`outputs/redis/dead_letter.jsonl`. It also writes `outputs/redis/merge_summary.json` with rows
-per worker, rows in and out, duplicates removed and dead letters. To look inside Redis:
-
-```sh
-docker compose exec redis redis-cli XINFO GROUPS vigil:sessions
-docker compose exec redis redis-cli XLEN vigil:sessions
-docker compose exec redis redis-cli XPENDING vigil:sessions vigil-workers
-```
-
-Delivery is still at-least-once. Redis keeps every delivered, un-acked entry in the group's
-pending entries list. A restarted worker with the same `VIGIL_CONSUMER` first replays its own
-pending entries. Entries a dead consumer left pending for `VIGIL_CLAIM_IDLE_MS` are claimed by a
-live one (`XAUTOCLAIM`). The output stays idempotent by `session_id`, as with `local`. An entry
-already delivered more than `VIGIL_MAX_DELIVERIES` times is a poison message: it is written to
-`dead_letter.jsonl` with reason `poison_message`, not decoded or scored, and acked, so it cannot
-stop the stream. The worker exits 0 once the end-of-stream marker is published and the group
-has no lag and nothing pending. It exits 2 if Redis is unreachable at start, before any output
-is touched, and 3 if Redis stays unreachable longer than `VIGIL_REDIS_RETRY_S` during the run.
-
-**Several workers.** `make stream-redis WORKERS=3` (or `run_stream --workers 3`) starts
-`worker-1` to `worker-3` in the group `vigil-workers`. Redis hands each new entry to exactly one
-of them. Each worker writes only its own part files. With one writer per file, no locking is
-needed, and each part keeps the crash-safe write-then-ack order of a single worker. The merge
-keeps one row per `session_id` and orders rows as in the stream file, so its output has the same
-content as a one-worker run (only `scored_at` and `latency_ms` differ). A duplicate can only come
-from a batch that a worker wrote but did not ack before it died; another worker then claimed and
-re-scored it. The merge checks that duplicates are identical apart from `scored_at` and
-`latency_ms`, with one allowance: `risk_score` may differ by up to 1e-12. Re-scoring a row
-together with different rows can change the last bit of its probability, about 1 row in 80, by
-about 2e-16. If they differ beyond that, it lists the ids, exits 1 and writes nothing. The row
-kept is the first one seen, with its text unchanged. If a worker dies
-mid-run, the others keep going: after `VIGIL_CLAIM_IDLE_MS` they claim its pending entries, and
-the group still drains. `run_stream` then merges, prints
-`WARNING: worker-2 exited 137; its pending entries were claimed by the other workers` and exits
-0. If every worker fails, there is no merge. The last line reports rows/s from producer start
-to the last worker's exit. Throughput depends on the machine and on `VIGIL_RATE` (`500` by
-default, `0` for unlimited), so no figure is promised here. To re-run the merge by hand:
-
-```sh
-VIGIL_OUTPUT_DIR=outputs/redis uv run python -m vigil.merge_outputs
-```
-
-Pip users: `pip install redis==8.2.0`.
-
-## Assumptions
-
-## Repository layout
+<br>

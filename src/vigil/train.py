@@ -1,6 +1,6 @@
 """Train, evaluate and ship the model. Run with ``python -m vigil.train`` (or ``make train``).
 
-Pre-registered protocol, run in this order (see README "Evaluation"):
+Pre-registered protocol, run in this order (see README "Evaluation details"):
 
 2.0 account-constant check: Amendment 1 (added 2026-12-07 after the v1.0 run)
 2.1 lockbox: ~20% of accounts held out, untouched until 2.8
@@ -741,7 +741,7 @@ def render_report(m: dict[str, Any]) -> str:
     out.append(render_amendment_1(m))
     lb = m["lockbox_split"]
     out.append(
-        "One line per table; the protocol is described in the README (Evaluation).\n\n"
+        "The evaluation protocol is in the README, section Evaluation details.\n\n"
         + _table(
             "Lockbox split (held-out accounts)",
             [

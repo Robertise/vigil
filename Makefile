@@ -23,7 +23,6 @@ setup: ## Install uv if missing, then create .venv from uv.lock (uv fetches Pyth
 	@if ! command -v "$(UV)" >/dev/null 2>&1; then \
 		echo ">> uv not found. Installing it with the official installer: https://astral.sh/uv/install.sh"; \
 		curl -LsSf https://astral.sh/uv/install.sh | UV_NO_MODIFY_PATH=1 sh; \
-		echo ">> uv installed to $(HOME)/.local/bin (this Makefile finds it there even if it is not on PATH yet)."; \
 	fi
 	@command -v "$(UV)" >/dev/null 2>&1 || { \
 		echo "ERROR: uv not found at '$(UV)'. Install it by hand: https://docs.astral.sh/uv/getting-started/installation/"; \

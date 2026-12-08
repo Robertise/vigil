@@ -31,7 +31,7 @@ Excluded: `ua_major`, `ua_minor`, `ua_patch`, `ua_version_num`, `ua_major_cat`. 
 | 5 | 4 |
 | 6 | 12 |
 
-One line per table; the protocol is described in the README (Evaluation).
+The evaluation protocol is in the README, section Evaluation details.
 
 ### Lockbox split (held-out accounts)
 

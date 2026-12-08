@@ -177,8 +177,9 @@ def merge_outputs(output_dir: Path, stream_csv: Path) -> MergeResult:
     write_json_atomic(output_dir / SUMMARY_NAME, summary)
 
     split = ", ".join(f"{k} {v}" for k, v in per_worker.items())
+    workers = "worker" if len(per_worker) == 1 else "workers"
     line = (
-        f"merge: {len(merged)} rows from {len(per_worker)} workers ({split}), "
+        f"merge: {len(merged)} rows from {len(per_worker)} {workers} ({split}), "
         f"{summary['duplicates_removed']} duplicates removed, {len(dead)} dead letters "
         f"-> {display_path(scored_out)}"
     )

@@ -9,7 +9,7 @@ Environment variables:
     VIGIL_MODEL_PATH       model artifact; model_meta.json is read from the same directory
                            (default: models/model.joblib)
     VIGIL_OUTPUT_DIR       all runtime output of the stream and batch scoring (default: outputs)
-    VIGIL_TRANSPORT        message transport; only "local" is supported (default: local)
+    VIGIL_TRANSPORT        message transport: "local" or "redis" (default: local)
     VIGIL_RATE             producer messages per second, 0 = unlimited (default: 500)
     VIGIL_BATCH_SIZE       max messages per worker micro-batch (default: 64)
     VIGIL_BATCH_WAIT_MS    max wait to fill a batch before scoring what is there (default: 200)
@@ -18,6 +18,19 @@ Environment variables:
     VIGIL_CRASH_AFTER      TEST HOOK, unset in normal use. The worker calls os._exit(137) right
                            after writing the output of the batch containing its N-th processed
                            message and before acking it (used by the crash + resume demo/test).
+
+Redis transport only (``VIGIL_TRANSPORT=redis``; ignored by ``local``):
+    REDIS_URL              redis:// or rediss:// URL (default: redis://localhost:6379/0)
+    VIGIL_STREAM_KEY       stream key; the end-of-stream marker key is "<key>:eos"
+                           (default: vigil:sessions)
+    VIGIL_GROUP            consumer group (default: vigil-workers)
+    VIGIL_CONSUMER         consumer name; keep it stable so a restart replays its own pending
+                           entries (default: worker-1)
+    VIGIL_CLAIM_IDLE_MS    pending entries idle at least this long are claimed from other
+                           consumers (default: 30000)
+    VIGIL_MAX_DELIVERIES   an entry is processed at most this many times; a later delivery is
+                           dead-lettered as poison_message (default: 5)
+    VIGIL_REDIS_RETRY_S    total time budget for reconnect retries before giving up (default: 30)
 
 Paths and runtime settings are read by ``load_settings()`` at call time; invalid values
 raise ``ConfigError`` (entry points print it as one line on stderr and exit 2).
@@ -66,12 +79,19 @@ STREAM_CSV: Path = DATA_DIR / "stream_sessions.csv"
 MODEL_PATH: Path = env_path("VIGIL_MODEL_PATH", PROJECT_ROOT / "models" / "model.joblib")
 OUTPUT_DIR: Path = env_path("VIGIL_OUTPUT_DIR", PROJECT_ROOT / "outputs")
 
-TRANSPORTS: tuple[str, ...] = ("local",)
+TRANSPORTS: tuple[str, ...] = ("local", "redis")
 DEFAULT_TRANSPORT = "local"
 DEFAULT_RATE = 500.0
 DEFAULT_BATCH_SIZE = 64
 DEFAULT_BATCH_WAIT_MS = 200.0
 DEFAULT_WORKER_DELAY_MS = 0.0
+DEFAULT_REDIS_URL = "redis://localhost:6379/0"
+DEFAULT_STREAM_KEY = "vigil:sessions"
+DEFAULT_GROUP = "vigil-workers"
+DEFAULT_CONSUMER = "worker-1"
+DEFAULT_CLAIM_IDLE_MS = 30_000
+DEFAULT_MAX_DELIVERIES = 5
+DEFAULT_REDIS_RETRY_S = 30.0
 
 
 class ConfigError(ValueError):
@@ -128,6 +148,13 @@ class Settings:
     batch_wait_ms: float
     worker_delay_ms: float
     crash_after: int | None
+    redis_url: str = DEFAULT_REDIS_URL
+    stream_key: str = DEFAULT_STREAM_KEY
+    group: str = DEFAULT_GROUP
+    consumer: str = DEFAULT_CONSUMER
+    claim_idle_ms: int = DEFAULT_CLAIM_IDLE_MS
+    max_deliveries: int = DEFAULT_MAX_DELIVERIES
+    redis_retry_s: float = DEFAULT_REDIS_RETRY_S
 
     @property
     def meta_path(self) -> Path:
@@ -164,6 +191,11 @@ def _integer(env: Mapping[str, str], var: str, default: int | None, *, minimum: 
     return value
 
 
+def _text(env: Mapping[str, str], var: str, default: str) -> str:
+    raw = env.get(var)
+    return default if raw is None or raw.strip() == "" else raw.strip()
+
+
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     """Read and validate every setting from ``env`` (default: ``os.environ``)."""
     env = os.environ if env is None else env
@@ -176,6 +208,13 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     data_dir = _path(env, "VIGIL_DATA_DIR", PROJECT_ROOT / "data" / "raw")
     batch_size = _integer(env, "VIGIL_BATCH_SIZE", DEFAULT_BATCH_SIZE, minimum=1)
     assert batch_size is not None
+    redis_url = _text(env, "REDIS_URL", DEFAULT_REDIS_URL)
+    if not redis_url.startswith(("redis://", "rediss://")):
+        # Do not echo the value: a URL can carry a password.
+        raise ConfigError("REDIS_URL must start with redis:// or rediss://")
+    claim_idle_ms = _integer(env, "VIGIL_CLAIM_IDLE_MS", DEFAULT_CLAIM_IDLE_MS, minimum=1)
+    max_deliveries = _integer(env, "VIGIL_MAX_DELIVERIES", DEFAULT_MAX_DELIVERIES, minimum=1)
+    assert claim_idle_ms is not None and max_deliveries is not None
     return Settings(
         stream_csv=data_dir / "stream_sessions.csv",
         model_path=_path(env, "VIGIL_MODEL_PATH", PROJECT_ROOT / "models" / "model.joblib"),
@@ -186,4 +225,11 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         batch_wait_ms=_number(env, "VIGIL_BATCH_WAIT_MS", DEFAULT_BATCH_WAIT_MS, minimum=0),
         worker_delay_ms=_number(env, "VIGIL_WORKER_DELAY_MS", DEFAULT_WORKER_DELAY_MS, minimum=0),
         crash_after=_integer(env, "VIGIL_CRASH_AFTER", None, minimum=1),
+        redis_url=redis_url,
+        stream_key=_text(env, "VIGIL_STREAM_KEY", DEFAULT_STREAM_KEY),
+        group=_text(env, "VIGIL_GROUP", DEFAULT_GROUP),
+        consumer=_text(env, "VIGIL_CONSUMER", DEFAULT_CONSUMER),
+        claim_idle_ms=claim_idle_ms,
+        max_deliveries=max_deliveries,
+        redis_retry_s=_number(env, "VIGIL_REDIS_RETRY_S", DEFAULT_REDIS_RETRY_S, minimum=0),
     )

@@ -122,7 +122,7 @@ def test_run_stream_invalid_config_subprocess(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("var", "value", "message"),
     [
-        ("VIGIL_TRANSPORT", "redis", "unsupported transport"),
+        ("VIGIL_TRANSPORT", "kafka", "unsupported transport"),
         ("VIGIL_RATE", "-1", "must be a finite number >= 0"),
         ("VIGIL_RATE", "inf", "must be a finite number"),
         ("VIGIL_BATCH_SIZE", "0", "must be an integer >= 1"),

@@ -1,8 +1,9 @@
 """Message transport between producer and worker.
 
-``Transport`` is the interface; ``get_transport`` picks an implementation by name. Only the
-zero-dependency ``local`` transport exists so far (a Redis one can sit behind the same
-interface).
+``Transport`` is the interface; ``get_transport`` picks an implementation by name:
+``local`` (below, zero dependencies, the default) or ``redis`` (Redis Streams with a consumer
+group, ``vigil.transport_redis``; imported only when selected, so ``local`` never needs the
+``redis`` package).
 
 LocalLogTransport
 -----------------
@@ -28,7 +29,10 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import IO
+from typing import IO, TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from vigil.config import Settings
 
 ROLES: tuple[str, ...] = ("producer", "consumer")
 POLL_INTERVAL_S = 0.01
@@ -45,6 +49,7 @@ class Message:
     value: str | None
     control: str | None = None  # None for data, "eos" for end of stream
     count: int | None = None  # eos only: number of data messages published
+    deliveries: int | None = None  # times this message was delivered, when the transport knows
 
 
 def now_iso() -> str:
@@ -76,6 +81,15 @@ class Transport(ABC):
 
     @abstractmethod
     def close(self) -> None: ...
+
+    @abstractmethod
+    def is_drained(self) -> bool:
+        """The end-of-stream marker is published and everything up to it, itself included, is
+        acked."""
+
+    def stats(self) -> dict[str, Any]:
+        """Extra transport metrics merged into the worker's metrics line."""
+        return {}
 
 
 def write_json_atomic(path: Path, obj: object) -> None:
@@ -276,6 +290,21 @@ class LocalLogTransport(Transport):
         acked_data = min(acked_next, self._scan_lines) - acked_eos
         return max(0, self._scan_data - acked_data)
 
+    def is_drained(self) -> bool:
+        self._scan()
+        if not self._eos_offsets or self.lag() != 0:
+            return False
+        acked_next = self._acked_next
+        if self.role == "producer":
+            acked_next = self._checkpoint_next()
+        return any(o < acked_next for o in self._eos_offsets)
+
+    def _checkpoint_next(self) -> int:
+        try:
+            return int(json.loads(self.checkpoint_path.read_text(encoding="utf-8"))["next_offset"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return 0
+
     def close(self) -> None:
         for fh in (self._writer, self._reader):
             if fh is not None:
@@ -283,8 +312,43 @@ class LocalLogTransport(Transport):
         self._writer = self._reader = None
 
 
-def get_transport(name: str, output_dir: str | Path, role: str) -> Transport:
-    """Transport by name (``config.TRANSPORTS``); ``role`` is "producer" or "consumer"."""
+def get_transport(
+    name: str, output_dir: str | Path, role: str, settings: Settings | None = None
+) -> Transport:
+    """Transport by name (``config.TRANSPORTS``); ``role`` is "producer" or "consumer".
+
+    ``redis`` needs ``settings`` (URL, stream key, group, consumer, ...).
+    """
     if name == "local":
         return LocalLogTransport(output_dir, role)
+    if name == "redis":
+        if settings is None:
+            raise ValueError("the redis transport needs settings")
+        if role not in ROLES:
+            raise ValueError(f"unknown role {role!r}; expected one of {ROLES}")
+        RedisStreamTransport = _redis_module().RedisStreamTransport
+
+        return RedisStreamTransport(settings, role)
     raise ValueError(f"unsupported transport {name!r}")
+
+
+def _redis_module() -> Any:
+    """``vigil.transport_redis``, imported on first use (it needs the ``redis`` package)."""
+    try:
+        from vigil import transport_redis
+    except ImportError as exc:
+        raise TransportError(
+            f"the redis transport needs the redis package ({exc}); run with "
+            "'uv run --extra redis ...' or 'pip install redis==8.2.0'"
+        ) from None
+    return transport_redis
+
+
+def reset_stream(settings: Settings) -> None:
+    """Delete the stream: local = log + checkpoint; redis = the stream key and its eos key
+    (which also deletes the consumer group)."""
+    if settings.transport == "redis":
+        _redis_module().reset_redis_stream(settings)
+        return
+    for path in (settings.paths.log, settings.paths.checkpoint):
+        path.unlink(missing_ok=True)

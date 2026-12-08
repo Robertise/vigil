@@ -18,6 +18,10 @@ Environment variables:
     VIGIL_CRASH_AFTER      TEST HOOK, unset in normal use. The worker calls os._exit(137) right
                            after writing the output of the batch containing its N-th processed
                            message and before acking it (used by the crash + resume demo/test).
+    VIGIL_WORKERS          number of workers ``run_stream`` starts; more than 1 needs
+                           VIGIL_TRANSPORT=redis (default: 1)
+    VIGIL_CRASH_CONSUMER   TEST HOOK, unset in normal use, read only by ``run_stream``: pass
+                           VIGIL_CRASH_AFTER only to the worker with this consumer name.
 
 Redis transport only (``VIGIL_TRANSPORT=redis``; ignored by ``local``):
     REDIS_URL              redis:// or rediss:// URL (default: redis://localhost:6379/0)
@@ -92,6 +96,7 @@ DEFAULT_CONSUMER = "worker-1"
 DEFAULT_CLAIM_IDLE_MS = 30_000
 DEFAULT_MAX_DELIVERIES = 5
 DEFAULT_REDIS_RETRY_S = 30.0
+DEFAULT_WORKERS = 1
 
 
 class ConfigError(ValueError):
@@ -155,6 +160,8 @@ class Settings:
     claim_idle_ms: int = DEFAULT_CLAIM_IDLE_MS
     max_deliveries: int = DEFAULT_MAX_DELIVERIES
     redis_retry_s: float = DEFAULT_REDIS_RETRY_S
+    workers: int = DEFAULT_WORKERS
+    crash_consumer: str | None = None
 
     @property
     def meta_path(self) -> Path:
@@ -215,6 +222,9 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     claim_idle_ms = _integer(env, "VIGIL_CLAIM_IDLE_MS", DEFAULT_CLAIM_IDLE_MS, minimum=1)
     max_deliveries = _integer(env, "VIGIL_MAX_DELIVERIES", DEFAULT_MAX_DELIVERIES, minimum=1)
     assert claim_idle_ms is not None and max_deliveries is not None
+    workers = _integer(env, "VIGIL_WORKERS", DEFAULT_WORKERS, minimum=1)
+    assert workers is not None
+    crash_consumer = (env.get("VIGIL_CRASH_CONSUMER") or "").strip() or None
     return Settings(
         stream_csv=data_dir / "stream_sessions.csv",
         model_path=_path(env, "VIGIL_MODEL_PATH", PROJECT_ROOT / "models" / "model.joblib"),
@@ -232,4 +242,6 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         claim_idle_ms=claim_idle_ms,
         max_deliveries=max_deliveries,
         redis_retry_s=_number(env, "VIGIL_REDIS_RETRY_S", DEFAULT_REDIS_RETRY_S, minimum=0),
+        workers=workers,
+        crash_consumer=crash_consumer,
     )

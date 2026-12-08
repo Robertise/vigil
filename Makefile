@@ -12,7 +12,7 @@ DOCKER ?= docker
 WORKERS ?= 1
 
 .PHONY: help setup lock check-data train stream score-batch demo-failures test lint clean \
-	redis-up redis-down stream-redis test-redis demo-failures-redis
+	redis-up redis-down stream-redis test-redis demo-failures-redis analysis verify
 
 help: ## List available targets
 	@echo "Usage: make <target>"
@@ -67,6 +67,12 @@ test-redis: redis-up ## Run the Redis tests (starts Redis first)
 
 demo-failures-redis: redis-up ## Redis failure scenarios, PASS/FAIL table (needs Docker)
 	"$(UV)" run --extra redis python -m vigil.demo_failures_redis
+
+analysis: ## Data facts, performance by account group, malformed-field check -> reports/analysis.*
+	"$(UV)" run python -m vigil.analysis
+
+verify: ## Check outputs/ after make stream: every session once, scores equal batch scoring
+	"$(UV)" run python -m vigil.verify
 
 test: ## Run the test suite
 	"$(UV)" run pytest -q
